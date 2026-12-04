@@ -2460,7 +2460,7 @@ function initializeQuickListen(room, source) {
   });
   room.currentTime = position;
   room.isPlaying = Boolean(source.isPlaying);
-  room.startedAt = room.isPlaying ? Date.now() : null;
+  room.startedAt = room.isPlaying ? Date.now() - (position / normalizePlaybackRate(room.playbackRate)) * 1000 : null;
 }
 
 const coverResolveInflight = new Map();

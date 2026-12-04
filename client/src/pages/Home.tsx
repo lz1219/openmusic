@@ -300,7 +300,12 @@ function Modal({
   );
 }
 
-export default function Home() {
+function HomePageSeo() {
+  usePageSeo({ path: '/' });
+  return null;
+}
+
+export default function Home({ embedded = false }: { embedded?: boolean }) {
   const sharedMembershipEnabled = useSiteFeaturesStore((state) => state.sharedMembershipEnabled);
   const qqGroupUrl = useSiteFeaturesStore((state) => state.qqGroupUrl);
   const contributionPlatforms = useMemo<MusicAccountPlatform[]>(
@@ -315,7 +320,7 @@ export default function Home() {
   const setNickname = useRoomStore((s) => s.setNicknameDraft);
   const { leaveRoom } = useSocket();
   const { favorites, categories, listFavorites } = useFavorites();
-  const [view, setView] = useState<ListeningView>(() => location.state?.workspaceView === 'lobby' ? 'lobby' : 'home');
+  const [view, setView] = useState<ListeningView>(() => embedded || location.state?.workspaceView === 'lobby' ? 'lobby' : 'home');
   const [keyword, setKeyword] = useState('');
   const [results, setResults] = useState<Song[]>([]);
   const [playlistResults, setPlaylistResults] = useState<PlaylistSearchItem[]>([]);
@@ -329,12 +334,11 @@ export default function Home() {
   const openingPersonalRoom = useRef(false);
   const history = useMemo(() => readListeningHistory(accountId), [accountId]);
 
-  usePageSeo({ path: '/' });
-
   useEffect(() => {
+    if (embedded) return;
     if (accountId) void listFavorites();
     setFavoriteCategory(null);
-  }, [accountId, listFavorites]);
+  }, [accountId, embedded, listFavorites]);
   useEffect(() => () => searchRequest.current?.abort(), []);
 
   const initialPrefetchedRooms = useMemo(() => consumePrefetchedRooms(), []);
@@ -430,10 +434,10 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (useRoomStore.getState().room) {
+    if (!embedded && useRoomStore.getState().room) {
       leaveRoom();
     }
-  }, [leaveRoom]);
+  }, [embedded, leaveRoom]);
 
   useEffect(() => {
     if (initialPrefetchedRooms === null) {
@@ -457,6 +461,7 @@ export default function Home() {
 
   // 空闲后再预热热歌榜 / Room chunk，避免与首屏房间列表抢带宽
   useEffect(() => {
+    if (embedded) return;
     let cancelled = false;
     const warm = () => {
       if (cancelled) return;
@@ -478,9 +483,10 @@ export default function Home() {
       if (idleId && cic) cic(idleId);
       if (timeoutId) window.clearTimeout(timeoutId);
     };
-  }, []);
+  }, [embedded]);
 
   useEffect(() => {
+    if (embedded) return;
     let cancelled = false;
     void fetchSiteAnnouncement().then((announcement) => {
       if (cancelled || !announcement) return;
@@ -492,7 +498,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [embedded]);
 
   const handleCloseSiteAnnouncement = useCallback(() => {
     if (siteAnnouncement?.id) {
@@ -676,14 +682,15 @@ export default function Home() {
     'home-modal-input w-full rounded-2xl px-5 py-3.5 text-white text-[15px] caret-white placeholder:text-white/30 outline-none border border-white/10 bg-[#1a1a1a] focus:border-netease-red/60 transition-[border-color] duration-200';
 
   return (
-    <div className="om-product-home om-workspace-shell h-full">
-      <aside className="om-workspace-rail">
+    <div className="om-product-home om-workspace-shell h-full" data-embedded={embedded || undefined}>
+      {!embedded && <HomePageSeo />}
+      {!embedded && <aside className="om-workspace-rail">
         <button type="button" className="om-workspace-brand" onClick={() => selectView('home')}>
           <BrandMark className="h-9 w-9 shrink-0" /> OpenMusic
         </button>
         <ListeningNavigation view={view} onSelect={selectView} />
-      </aside>
-      <header className="om-product-home-header om-workspace-topbar relative z-30">
+      </aside>}
+      {!embedded && <header className="om-product-home-header om-workspace-topbar relative z-30">
         <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-x-3 gap-y-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <BrandMark className="om-workspace-mobile-brand h-8 w-8 shrink-0" />
@@ -737,7 +744,7 @@ export default function Home() {
             </div>
           </div>
         </div>
-      </header>
+      </header>}
 
       <main className="om-workspace-main custom-scrollbar">
         {view === 'home' ? (
@@ -1012,7 +1019,7 @@ export default function Home() {
           </div>
         )}
       </main>
-      <footer className="om-workspace-dock" aria-label="播放器">
+      {!embedded && <footer className="om-workspace-dock" aria-label="播放器">
         <div className="om-dock-track"><span><Disc3 size={22} aria-hidden="true" /></span><span><strong>暂无播放</strong><small>自己听</small></span></div>
         <div className="om-dock-controls">
           <button type="button" disabled aria-label="上一首"><SkipBack size={17} aria-hidden="true" /></button>
@@ -1021,7 +1028,7 @@ export default function Home() {
         </div>
         <button type="button" className="om-dock-queue" onClick={() => void startListening()} aria-label="打开播放队列"><ListOrdered size={19} aria-hidden="true" /></button>
         <ListeningNavigation view={view} onSelect={selectView} mobile />
-      </footer>
+      </footer>}
 
       {/* 弹窗: 创建房间 */}
       {showCreate && (
@@ -1187,9 +1194,9 @@ export default function Home() {
         />
       )}
 
-      <Suspense fallback={null}>
+      {!embedded && <Suspense fallback={null}>
         <UserGuideTour scope="home" paused={siteAnnouncementOpen || accountPanelOpen || contributionOpen || showCreate || showJoin} delayMs={1000} />
-      </Suspense>
+      </Suspense>}
     </div>
   );
 }

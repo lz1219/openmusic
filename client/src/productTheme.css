@@ -334,6 +334,8 @@ button.om-workspace-track:hover { color: var(--product-accent); }
 .om-active-workspace,
 .om-product-room[data-listening-workspace='true'] .room-player-bar { --om-accent-rgb: var(--product-accent-rgb); }
 .om-active-mobile-nav { display: none; }
+.om-workspace-shell[data-embedded] { display: block; height: auto; background: transparent; }
+.om-workspace-shell[data-embedded] > .om-workspace-main { padding: 0; overflow: visible; }
 .om-product-room[data-listening-workspace='true'] .room-player-bar {
   left: calc(clamp(172px, 14.8vw, 228px) + 1.15rem);
   right: 1.15rem;

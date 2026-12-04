@@ -43,4 +43,11 @@ test('快速共听在房间开放前继承独听曲目和暂停进度，并关�
   assert.equal(room.neteaseFmMode, 'OFF');
   assert.equal(room.playMode, 'order');
   assert.equal(room.personal, false);
+
+  source.isPlaying = true;
+  source.startedAt = Date.now() - 56_750;
+  const playing = await createRoom({ ...owner, quickSource: source });
+  t.after(() => adminDestroyRoom(playing.id));
+  assert.equal(playing.isPlaying, true);
+  assert.ok(playing.currentTime >= 56.75 && playing.currentTime < 58, '播放时钟应保留源房间进度');
 });

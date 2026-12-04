@@ -148,6 +148,7 @@ const MusicContributionModal = lazyWithRetry(() => import('../components/MusicCo
 const ListeningScene = lazyWithRetry(() => import('../components/immersive/ListeningScene'), 'ListeningScene');
 const ListeningDiscovery = lazyWithRetry(() => import('../components/ListeningDiscovery'), 'RoomListeningDiscovery');
 const ListeningPlaylists = lazyWithRetry(() => import('../components/ListeningPlaylists'), 'RoomListeningPlaylists');
+const ListeningLobby = lazyWithRetry(() => import('./Home'), 'ListeningLobby');
 const RoomImmersiveShell = lazyWithRetry(() => import('../components/immersive/RoomImmersiveShell'), 'RoomImmersiveShell');
 const ImmersiveFxSettingsPanel = lazyWithRetry(() => import('../components/immersive/ImmersiveFxSettingsPanel'), 'ImmersiveFxSettingsPanel');
 const ImmersiveExitModal = lazyWithRetry(() => import('../components/immersive/ImmersiveExitModal'), 'ImmersiveExitModal');
@@ -2731,13 +2732,11 @@ export default function Room() {
     }
   };
 
-  const leaveForLobby = () => {
-    void leaveRoom();
-    navigate('/', { state: { workspaceView: 'lobby' } });
+  const showLobby = () => {
+    setWorkspaceView('lobby');
   };
 
   const selectWorkspaceView = (view: ListeningView) => {
-    if (view === 'lobby') { leaveForLobby(); return; }
     if (view === 'favorite') { openFavorites(); return; }
     if (view === 'recent') { setSongHistoryOpen(true); return; }
     setWorkspaceView(view);
@@ -4106,7 +4105,11 @@ export default function Room() {
             </div>
           </header>
           <div className="om-workspace-main custom-scrollbar">
-            {workspaceView === 'discover' ? (
+            {workspaceView === 'lobby' ? (
+              <Suspense fallback={<MusicLoading label="正在加载房间大厅" inline />}>
+                <ListeningLobby embedded />
+              </Suspense>
+            ) : workspaceView === 'discover' ? (
               <Suspense fallback={<MusicLoading label="正在加载发现" inline />}>
                 <ListeningDiscovery onPlay={(song) => { void handleWorkspacePlay(song); }} />
               </Suspense>
@@ -4134,7 +4137,7 @@ export default function Room() {
                 onFavorites={openFavorites}
                 onRecent={() => setSongHistoryOpen(true)}
                 onQuick={() => void startTogether()}
-                onLobby={personalWorkspace ? leaveForLobby : () => setQuickListen(false)}
+                onLobby={personalWorkspace ? showLobby : () => setQuickListen(false)}
                 status={personalWorkspace ? '自己听' : '一起听'}
               />
             )}

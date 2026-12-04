@@ -27,6 +27,7 @@ import DesktopLyricsPiP from './DesktopLyricsPiP';
 
 interface Props {
   onExpand: () => void;
+  onConfigureRoaming?: () => void;
   transparentBar?: boolean;
   barClassName?: string;
   variant?: 'default' | 'immersive';
@@ -36,6 +37,7 @@ interface Props {
 
 export default memo(function MiniPlayer({
   onExpand,
+  onConfigureRoaming,
   transparentBar = true,
   barClassName,
   variant = 'default',
@@ -270,7 +272,7 @@ export default memo(function MiniPlayer({
               </Tooltip>
             )}
 
-            <PlayModeButton className="mineradio-ctrl-btn h-10 w-10" iconClassName="h-4 w-4" />
+            <PlayModeButton onConfigureRoaming={onConfigureRoaming} className="mineradio-ctrl-btn h-10 w-10" iconClassName="h-4 w-4" />
           </div>
 
           <div className="control-cluster modes">
@@ -474,7 +476,7 @@ export default memo(function MiniPlayer({
           </Tooltip>
         )}
 
-        <PlayModeButton className="h-10 w-10" iconClassName="h-4 w-4" />
+        <PlayModeButton onConfigureRoaming={onConfigureRoaming} className="h-10 w-10" iconClassName="h-4 w-4" />
 
         <VolumeControl compact className="flex-shrink-0" />
             <FavoriteButton song={current} className="w-8 h-8 text-netease-muted hover:text-rose-300" />

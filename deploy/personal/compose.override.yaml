@@ -1,0 +1,48 @@
+services:
+  openmusic:
+    networks:
+      default: {}
+      tunnel:
+        ipv4_address: 172.31.74.3
+    environment:
+      TRUST_PROXY: "1"
+      TRUSTED_PROXY_IPS: "172.31.74.2"
+      CLIENT_IP_HEADER: CF-Connecting-IP
+
+  cloudflared:
+    image: docker.1ms.run/cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
+    user: "65532:65532"
+    command: ["tunnel", "--no-autoupdate", "--protocol", "http2", "run", "--token-file", "/run/secrets/cloudflare-tunnel"]
+    restart: unless-stopped
+    depends_on:
+      openmusic:
+        condition: service_healthy
+    networks:
+      tunnel:
+        ipv4_address: 172.31.74.2
+    volumes:
+      - type: bind
+        source: ./cloudflared.token
+        target: /run/secrets/cloudflare-tunnel
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    environment:
+      GOMEMLIMIT: 80MiB
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 128m
+    cpus: 0.25
+    logging:
+      driver: json-file
+      options:
+        max-size: "4m"
+        max-file: "2"
+
+networks:
+  tunnel:
+    ipam:
+      config:
+        - subnet: 172.31.74.0/29

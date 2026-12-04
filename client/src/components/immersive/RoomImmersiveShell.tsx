@@ -27,6 +27,7 @@ const CHROME_IDLE_MS = 3000;
 interface Props {
   className?: string;
   onExit: () => void;
+  sceneControl?: ReactNode;
   onPanelFocusChange?: (panel: 'search' | 'queue' | 'chat' | null) => void;
   searchBar: ReactNode;
   searchExtras?: ReactNode;
@@ -75,6 +76,7 @@ function EdgeHint({
 export default function RoomImmersiveShell({
   className,
   onExit,
+  sceneControl,
   onPanelFocusChange,
   searchBar,
   searchExtras,
@@ -472,6 +474,7 @@ export default function RoomImmersiveShell({
         onMouseEnter={holdChrome}
         onMouseLeave={releaseChrome}
       >
+        {sceneControl}
         <Tooltip content={isNativeFullscreen ? '退出全屏 (Esc)' : '浏览器原生全屏'}>
           <button
             type="button"

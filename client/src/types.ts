@@ -236,6 +236,7 @@ export interface RoomMusicAccounts {
 }
 
 export interface RoomState {
+  personal?: boolean;
   id: string;
   name: string;
   hasPassword?: boolean;

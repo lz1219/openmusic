@@ -7,6 +7,7 @@ export interface RoomShareOptions {
   password?: string;
   currentSong?: { name: string; artist: string } | null;
   isPlaying?: boolean;
+  quickListen?: boolean;
   origin?: string;
 }
 
@@ -18,9 +19,12 @@ export function buildRoomSharePayload(options: RoomShareOptions): { url: string;
     password,
     currentSong,
     isPlaying = true,
+    quickListen = false,
   } = options;
   const origin = options.origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
-  const url = buildRoomEntryUrl(roomId, { password, origin });
+  const entryUrl = new URL(buildRoomEntryUrl(roomId, { password, origin }));
+  if (quickListen) entryUrl.searchParams.set('listen', '1');
+  const url = entryUrl.toString();
   const inviter = inviterNickname.trim() || '好友';
   const pwd = password?.trim();
 

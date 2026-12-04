@@ -182,10 +182,12 @@ export default function AccountAccess({
   allowAutoPrompt = true,
   onOpenChange,
   required = false,
+  showSignupLabel = false,
 }: {
   allowAutoPrompt?: boolean;
   onOpenChange?: (open: boolean) => void;
   required?: boolean;
+  showSignupLabel?: boolean;
 }) {
   const [open, setOpen] = useState(required);
   const [view, setView] = useState<View>('welcome');
@@ -625,16 +627,16 @@ export default function AccountAccess({
         type="button"
         data-guide="home-account"
         onClick={() => {
-          setView(account ? 'manage' : 'welcome');
+          setView(account ? 'manage' : showSignupLabel ? 'methods' : 'welcome');
           setPanelOpen(true);
         }}
         className={headerPillCls}
-        aria-label={account ? '账户与安全' : '登录账户'}
+        aria-label={account ? '账户与安全' : showSignupLabel ? '登录 / 注册' : '登录账户'}
       >
         <span className={`flex h-4 w-4 items-center justify-center rounded-full ${account ? 'bg-white text-black' : 'bg-white/10 text-white/70'}`}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : account ? <Check className="h-3.5 w-3.5" /> : <UserRound className="h-3.5 w-3.5" />}
         </span>
-        <span className="hidden max-w-28 truncate sm:inline">{account ? (account.email || identityMap.values().next().value?.username || '我的账户') : '登录'}</span>
+        <span className={showSignupLabel && !account ? 'inline whitespace-nowrap' : 'hidden max-w-28 truncate sm:inline'}>{account ? (account.email || identityMap.values().next().value?.username || '我的账户') : showSignupLabel ? '登录 / 注册' : '登录'}</span>
       </button>}
 
       <Modal
@@ -714,6 +716,11 @@ export default function AccountAccess({
               <span className="flex-1"><span className="block text-sm font-semibold text-white">邮箱</span><span className="mt-0.5 block text-xs text-netease-muted">密码登录或验证码注册</span></span>
               <ChevronRight className="h-4 w-4 text-white/25" />
             </button>
+            {showSignupLabel && (
+              <button type="button" onClick={() => switchEmailView('email-register')} className="min-h-10 w-full rounded-xl text-sm font-medium text-netease-muted hover:bg-white/10 hover:text-white">
+                使用邮箱注册
+              </button>
+            )}
             {(['linuxdo', 'github'] as const).map((provider) => providers[provider] && (
               <button
                 key={provider}

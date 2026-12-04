@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "upstream": "https://github.com/lz1219/ai-workflow-starter.git",
+  "skills": {
+    "relay-onboard": {
+      "target": ".agents/skills/relay-onboard",
+      "revision": "2f7e4acb573fefef41c041f4d8a24fff3fcb2e21",
+      "files": {
+        "SKILL.md": "1c4758208486f222f8fff7ab81e96c9e154befe39d1122bb0a3fb73b5790a5ac",
+        "assets/development.md": "f23fa0d4027f2de772504a07a5af2033c7d4df11ecafc10eb6e6c32fc71afb3a",
+        "assets/onboarding-report.md": "ec454296fd13b6da87e32a5915ba3c0bfde25977027d9c267e83d2857b3b37c8",
+        "assets/overlay.md": "7858a08f4a597ed7c21ef56956af0e793c22961aada3b71a3f5dc69a4fdeeaef",
+        "assets/presets/java-spring-team.json": "644817593b1006b6ef18ac2293ff1348afd1d5d5a5d0d635d96eb8f695fbf311",
+        "assets/presets/python-cli-lite.json": "7c1ce7715069d7fde4a7caa9db1c3c70bb2deaa5058c3fa9157373c4ca7ef7ea",
+        "references/README.md": "21871c4c3a9a3d6303bb79ae6116a7d591d4aee8a1ff4449f2d50f0e8142da38",
+        "references/_template.md": "20eeb7cb72cff187a9bf7d5cc4b27405c400ed934025f368c616957e5263d32f",
+        "references/base-standards.md": "aa71a75d888b77024ad3103fff03461c5762f330664f70120a0390467975e2df",
+        "references/java-spring.md": "6f93594cadf76b74842fdacf08d7f45b091b98cc27577dce73c50c6d5726a0f3",
+        "references/node.md": "628686fcd37e5845ece2837ef8575afde0fbcba6e73a051840338eec1b198d37",
+        "references/onboarding.md": "539435836481875eb6e92e432698b41d1a889c5ee690bd64500f62800946a65b",
+        "references/python.md": "bd4bef8dfb1dc140ae16aad5ec8074d2ffa8cf847bb8f0da612348350e2c758c",
+        "references/workflow-update.md": "86feeacf16d9d757d8696e4c39024e97ddaf0d4d8026f9c2b16975b53f5bc01f",
+        "scripts/maven_preflight.py": "84e741947a9794859d3769a042476c35d0751a0e7fafb084b11d91952c8acfa2",
+        "scripts/skill_audit.py": "15e2a73c413b64acdd36ee3ed77e2d8e4438863e08045ac255f661ff59ebecb5",
+        "scripts/trigger_eval.py": "76532db608a72d3b4d12bdbab8eb0ff89010dc5fd2687315770b185f4c97e37f",
+        "scripts/workflow_update.py": "9346cbd64fa679ca0485d6b888decdb19f677e41512f5061496c0169b49626ad"
+      }
+    },
+    "relay-change": {
+      "target": ".agents/skills/relay-change",
+      "revision": "2f7e4acb573fefef41c041f4d8a24fff3fcb2e21",
+      "files": {
+        "SKILL.md": "b6aaef55220f185ba947c9076f9f582ae5e6c7f4d4f2ec19f50e56b3c086534f",
+        "assets/design-check.yml": "4bf4ff8cc78f9fa5418a6533e24889e838868dd6d532667dd7bb240ee064035c",
+        "assets/design.md": "e3ad5ba1ed13114cda5694e4346209419103d1270de2a270c281e23100ce571a",
+        "assets/tasks.md": "0f50e87c36b0a7cb721ba5b02f2141018fab874f96c8c3b7666c35fa0ad41f7d",
+        "references/design-sections.md": "d3532264a72aa3066777004e58566877fd3b6b47c585cd5383a26808c97e0a92",
+        "references/implementation.md": "07f3372091fafc83a746fdbf4bbd37d15914629f83a74eafef163499f0ceb3cf",
+        "references/requirement-lifecycle.md": "2b7e688ddf99613563cb5324808114e774da34e235a21cdf35c85ba988a59547",
+        "scripts/ci_gate.py": "c7c163f4d6e366873841d5626dd8717f6c8192458876c22c56197400e31138ea",
+        "scripts/requirements.py": "d37a63cb77b503b5b45093ca58a61e615e53b61cadc36bebba378edf374d93bc"
+      }
+    }
+  },
+  "checks": [
+    {
+      "cwd": ".",
+      "argv": [
+        "{python}",
+        "-B",
+        ".agents/skills/relay-onboard/scripts/maven_preflight.py",
+        "--help"
+      ],
+      "timeout": 120
+    },
+    {
+      "cwd": ".",
+      "argv": [
+        "{python}",
+        "-B",
+        ".agents/skills/relay-change/scripts/requirements.py",
+        "--help"
+      ],
+      "timeout": 120
+    }
+  ]
+}

@@ -8,10 +8,10 @@ import { filterCrossPlatformDuplicates, type FavoriteDuplicateMode } from '../li
 
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 
-import { Search, Loader2, Check, LogOut, X, Heart, Plus, Download, ListMusic, Upload, History, ListPlus, Pencil, Share2, Lock, LockOpen, ChevronLeft, SlidersHorizontal, Shield, Maximize2, Smartphone, ImagePlus, MoreHorizontal, RefreshCw, Users, Trash2, Shuffle, Dices, Megaphone } from 'lucide-react';
+import { Search, Loader2, Check, LogOut, X, Heart, Plus, Download, ListMusic, Upload, History, ListPlus, Pencil, Share2, Lock, LockOpen, ChevronLeft, SlidersHorizontal, Shield, HeartHandshake, Smartphone, ImagePlus, MoreHorizontal, RefreshCw, Users, Trash2, Shuffle, Dices, Megaphone } from 'lucide-react';
 import { isSongInRoomQueue } from '../lib/roomSongStatus';
 
-import { searchAllSongs, getAvailableSources, getSongByShareLink, listRooms, type SearchFilterMode } from '../api/music';
+import { createRoom, searchAllSongs, getAvailableSources, getSongByShareLink, listRooms, type SearchFilterMode } from '../api/music';
 import { importPlaylist, searchPlaylists, type PlaylistSearchItem, type PlaylistPlatform, type PlaylistChannelFilter as PlaylistChannelFilterMode } from '../api/music/playlist';
 import { fetchDjPrograms, type DjRadioItem } from '../api/music/djRadio';
 import { getRecommendedPlaylists } from '../lib/recommendedPlaylists';
@@ -99,6 +99,13 @@ import { sortRoomSwitcherRooms } from '../lib/roomSwitcher';
 import { ensureRoomChromeInit } from '../lib/roomChromeInit';
 import { buildRoomSharePayload } from '../lib/roomShare';
 import RoomShareModal from '../components/RoomShareModal';
+import ProductActions from '../components/ProductActions';
+import PlayModeButton from '../components/PlayModeButton';
+import { IMMERSIVE_SCENES, readImmersiveScene, writeImmersiveScene } from '../lib/immersiveScene';
+import { ListeningNavigation, ListeningOverview, type ListeningView } from '../components/ListeningWorkspace';
+import { readListeningHistory, recordListeningHistory } from '../lib/listeningHistory';
+import BrandMark from '../components/BrandMark';
+import AccountAccess from '../components/AccountAccess';
 import {
   getStoredRoomPassword,
   parseRoomPasswordFromSearch,
@@ -137,6 +144,10 @@ const ClientDownloadModal = lazyWithRetry(() => import('../components/ClientDown
 const RoomMemberModal = lazyWithRetry(() => import('../components/RoomMemberModal'), 'RoomMemberModal');
 const RoomSettingsModal = lazyWithRetry(() => import('../components/RoomSettingsModal'), 'RoomSettingsModal');
 const RoomVisualFxPanel = lazyWithRetry(() => import('../components/RoomVisualFxPanel'), 'RoomVisualFxPanel');
+const MusicContributionModal = lazyWithRetry(() => import('../components/MusicContributionModal'), 'RoomMusicContributionModal');
+const ListeningScene = lazyWithRetry(() => import('../components/immersive/ListeningScene'), 'ListeningScene');
+const ListeningDiscovery = lazyWithRetry(() => import('../components/ListeningDiscovery'), 'RoomListeningDiscovery');
+const ListeningPlaylists = lazyWithRetry(() => import('../components/ListeningPlaylists'), 'RoomListeningPlaylists');
 const RoomImmersiveShell = lazyWithRetry(() => import('../components/immersive/RoomImmersiveShell'), 'RoomImmersiveShell');
 const ImmersiveFxSettingsPanel = lazyWithRetry(() => import('../components/immersive/ImmersiveFxSettingsPanel'), 'ImmersiveFxSettingsPanel');
 const ImmersiveExitModal = lazyWithRetry(() => import('../components/immersive/ImmersiveExitModal'), 'ImmersiveExitModal');
@@ -306,6 +317,11 @@ export default function Room() {
   const navigate = useNavigate();
 
   const location = useLocation();
+  const [quickListen, setQuickListen] = useState(() => new URLSearchParams(location.search).get('listen') === '1');
+  const [workspaceView, setWorkspaceView] = useState<ListeningView>('home');
+  const submittedInitialSong = useRef('');
+  const openedInitialInvite = useRef('');
+  const startingTogether = useRef(false);
 
   const urlPassword = parseRoomPasswordFromSearch(location.search);
   const [passwordDraft, setPasswordDraft] = useState('');
@@ -344,6 +360,7 @@ export default function Room() {
     return {
       id: r.id,
       name: r.name,
+      personal: r.personal,
       creatorId: r.creatorId,
       ownerAccountId: r.ownerAccountId,
       hasPassword: r.hasPassword,
@@ -400,6 +417,19 @@ export default function Room() {
     };
   }));
   const queueLength = useRoomStore((s) => s.room?.queue.length ?? 0);
+  const workspaceQueue = useRoomStore((s) => s.room?.queue);
+  const songForHistory = room?.current;
+  const personalWorkspace = room?.personal === true;
+  const isWorkspace = personalWorkspace || quickListen;
+  const recentWorkspaceSongs = useMemo(() => {
+    const stored = readListeningHistory(accountId);
+    return personalWorkspace && songForHistory
+      ? [songForHistory, ...stored.filter((s) => songKey(s) !== songKey(songForHistory))]
+      : stored;
+  }, [accountId, songForHistory, personalWorkspace]);
+  useEffect(() => {
+    if (personalWorkspace && songForHistory) recordListeningHistory(accountId, songForHistory);
+  }, [accountId, personalWorkspace, songForHistory]);
   const myMemberTier = useRoomStore((s) => (s.mySocketId ? s.room?.memberTiers?.[s.mySocketId] : undefined));
   const nickname = useRoomStore((s) => s.nickname);
   const showPlayer = useRoomStore((s) => s.showPlayer);
@@ -413,6 +443,9 @@ export default function Room() {
   const pureMode = usePureModeStore((s) => s.enabled);
   const setPureModeEnabled = usePureModeStore((s) => s.setEnabled);
   const immersiveMode = useImmersiveModeStore((s) => s.enabled);
+  const setChromeElement = useCallback((element: HTMLDivElement | null) => {
+    element?.toggleAttribute('inert', immersiveMode);
+  }, [immersiveMode]);
   const setImmersiveModeEnabled = useImmersiveModeStore((s) => s.setEnabled);
   const setImmersiveQualityCapActive = useImmersiveModeStore((s) => s.setQualityCapActive);
   const [purePlayerHidden, setPurePlayerHidden] = useState(false);
@@ -580,6 +613,7 @@ export default function Room() {
   const [immersiveExitPromptOpen, setImmersiveExitPromptOpen] = useState(false);
   const [immersiveTransition, setImmersiveTransition] = useState<ImmersiveTransitionState | null>(null);
   const [immersiveShellMotion, setImmersiveShellMotion] = useState<'entering' | 'exiting' | null>(null);
+  const [immersiveScene, setImmersiveScene] = useState(readImmersiveScene);
   const immersiveTransitionRef = useRef(false);
   const [visualMode, setVisualMode] = useState<RoomVisualMode>(readRoomVisualMode);
   const [immersivePanelFocus, setImmersivePanelFocus] = useState<'search' | 'queue' | 'chat' | null>(null);
@@ -594,7 +628,8 @@ export default function Room() {
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1023px)');
   const isMdUp = isLgUp || isTablet;
   const canUseImmersive = isMdUp && !pureMode;
-  const showImmersiveEntry = canUseImmersive;
+  const showImmersiveEntry = !pureMode;
+  const visibleImmersiveScene = !isMdUp && immersiveScene === 'original' ? 'aurora' : immersiveScene;
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [songHistoryOpen, setSongHistoryOpen] = useState(false);
   const [favoritesLoading, setFavoritesLoading] = useState(false);
@@ -695,6 +730,7 @@ export default function Room() {
   }));
   const [qualityOpen, setQualityOpen] = useState(false);
   const sharedMembershipEnabled = useSiteFeaturesStore((s) => s.sharedMembershipEnabled);
+  const [contributionOpen, setContributionOpen] = useState(false);
   const [memberSaving, setMemberSaving] = useState(false);
   const [songRequestSaving, setSongRequestSaving] = useState(false);
   const [chatHistorySaving, setChatHistorySaving] = useState(false);
@@ -2150,6 +2186,24 @@ export default function Room() {
     return false;
   }, [getCurrentSongRequestBlockReason, addSong, showToast]);
 
+  const handleWorkspacePlay = useCallback(async (song: SearchResult) => {
+    const current = useRoomStore.getState().room?.current;
+    const canStart = useRoomStore.getState().canControlPlayback;
+    if (current && canStart && songKey(current) === songKey(song)) {
+      if (!useRoomStore.getState().room?.isPlaying) await togglePlay(true);
+      return;
+    }
+    const jump = Boolean(current && canStart);
+    if (await handleAdd(song, jump) && jump) await skipSong();
+  }, [handleAdd, skipSong, togglePlay]);
+
+  useEffect(() => {
+    const initialSong = (location.state as { initialSong?: SearchResult } | null)?.initialSong;
+    if (!isWorkspace || !initialSong || !roomId || room?.id !== roomId || submittedInitialSong.current === location.key) return;
+    submittedInitialSong.current = location.key;
+    void handleWorkspacePlay(initialSong);
+  }, [handleWorkspacePlay, location.key, location.state, isWorkspace, roomId, room?.id]);
+
   const handleReplayHistorySong = useCallback(async (song: SongHistoryItem) => {
     const key = songKey(song);
     if (replayingHistoryRef.current.has(key)) return;
@@ -2271,6 +2325,13 @@ export default function Room() {
       setAddingPage(false);
     }
   }, [addingPage, addSong, addSongs, showToast, isOwner, isAdmin]);
+
+  useEffect(() => {
+    const songs = (location.state as { initialSongs?: SearchResult[] } | null)?.initialSongs;
+    if (!personalWorkspace || !songs?.length || !roomId || room?.id !== roomId || submittedInitialSong.current === location.key) return;
+    submittedInitialSong.current = location.key;
+    void handleAddMany(songs);
+  }, [handleAddMany, location.key, location.state, personalWorkspace, roomId, room?.id]);
 
   const handleSaveFmMode = useCallback(async (mode: string, source?: FmSource) => {
     if (fmSaving) return;
@@ -2611,7 +2672,12 @@ export default function Room() {
     void handleAddMany(listPageSongs);
   }, [handleAddMany, listPageSongs]);
 
-  const handleOpenRoomShare = () => {
+  const openRoamingSettings = () => {
+    setSettingsInitialTab('fm');
+    setSettingsOpen(true);
+  };
+
+  const handleOpenRoomShare = useCallback((quick = false) => {
     if (!room?.id) return;
     let sharePassword: string | undefined;
     if (room.hasPassword) {
@@ -2625,6 +2691,7 @@ export default function Room() {
       inviterNickname: nickname,
       roomId: room.id,
       roomName: room.name,
+      quickListen: quick,
       password: sharePassword,
       currentSong: room.current
         ? { name: room.current.name, artist: room.current.artist }
@@ -2632,6 +2699,48 @@ export default function Room() {
       isPlaying: room.isPlaying,
     });
     setSharePayload(payload);
+  }, [accountId, lockPassword, nickname, room, showToast]);
+
+  useEffect(() => {
+    if (!quickListen || !room || room.id !== roomId || !location.state?.inviteOnEnter || openedInitialInvite.current === location.key) return;
+    openedInitialInvite.current = location.key;
+    handleOpenRoomShare(true);
+  }, [handleOpenRoomShare, location.key, location.state, quickListen, room, roomId]);
+
+  const startTogether = async () => {
+    if (!personalWorkspace) {
+      handleOpenRoomShare(true);
+      return;
+    }
+    if (startingTogether.current) return;
+    const sourceRoomId = useRoomStore.getState().room?.id;
+    if (!sourceRoomId) return;
+    startingTogether.current = true;
+    try {
+      const password = crypto.randomUUID().slice(0, 12);
+      const target = await createRoom('一起听', password, { quickFrom: sourceRoomId });
+      rememberRoomPassword(target.id, password, accountId);
+      await leaveRoom();
+      navigate({ pathname: `/room/${target.id}`, search: '?listen=1' }, {
+        state: { password, inviteOnEnter: true },
+      });
+    } catch (reason) {
+      showToast(reason instanceof Error ? reason.message : '无法发起一起听，请稍后重试', 'error');
+    } finally {
+      startingTogether.current = false;
+    }
+  };
+
+  const leaveForLobby = () => {
+    void leaveRoom();
+    navigate('/', { state: { workspaceView: 'lobby' } });
+  };
+
+  const selectWorkspaceView = (view: ListeningView) => {
+    if (view === 'lobby') { leaveForLobby(); return; }
+    if (view === 'favorite') { openFavorites(); return; }
+    if (view === 'recent') { setSongHistoryOpen(true); return; }
+    setWorkspaceView(view);
   };
 
   const displayVisualMode: RoomVisualMode = pureMode ? 'off' : visualMode;
@@ -2766,11 +2875,21 @@ export default function Room() {
   }, [runImmersiveExit]);
 
   const handleImmersiveToggle = useCallback(() => {
+    if (immersiveTransitionRef.current) return;
     if (immersiveMode) {
+      if (!useImmersiveModeStore.getState().qualityCapActive) {
+        void exitDocumentFullscreen();
+        setImmersiveModeEnabled(false, false);
+        return;
+      }
       setImmersiveExitPromptOpen(true);
       return;
     }
-    if (immersiveTransitionRef.current) return;
+    if (visibleImmersiveScene !== 'original') {
+      setImmersiveModeEnabled(true, false);
+      setVisualFxOpen(false);
+      return;
+    }
 
     const liveRoom = useRoomStore.getState().room;
     const currentSong = liveRoom?.current ?? null;
@@ -2821,7 +2940,7 @@ export default function Room() {
 
         setImmersiveTransition((prev) => (prev ? { ...prev, phase: 'reveal' } : prev));
         setImmersiveShellMotion('entering');
-        setImmersiveModeEnabled(true);
+        setImmersiveModeEnabled(true, true);
         setVisualFxOpen(false);
         ensureGalaxyAudioOutputLazy();
 
@@ -2841,6 +2960,7 @@ export default function Room() {
   }, [
     applyVisualMode,
     immersiveMode,
+    visibleImmersiveScene,
     refreshPlaybackUrlCacheForQuality,
     setImmersiveModeEnabled,
     setImmersiveQualityCapActive,
@@ -3573,11 +3693,26 @@ export default function Room() {
 
 
 
+  const sceneControl = (
+    <select
+      className="om-scene-select" aria-label="沉浸背景" value={visibleImmersiveScene}
+      onChange={(event) => {
+        const scene = IMMERSIVE_SCENES.find(({ id }) => id === event.target.value);
+        if (!scene) return;
+        setImmersiveScene(scene.id);
+        writeImmersiveScene(scene.id);
+      }}
+    >
+      {IMMERSIVE_SCENES.filter(({ id }) => isMdUp || id !== 'original').map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+    </select>
+  );
+
   return (
     <Suspense fallback={<MusicLoading label="正在连接房间" />}>
     <div
       role="main"
-      className={`room-ambient-root relative isolate flex h-full flex-col overflow-hidden ${
+      data-listening-workspace={isWorkspace || undefined}
+      className={`om-product-room room-ambient-root relative isolate flex h-full flex-col overflow-hidden ${
         ambientBackgroundRetained ? 'room-ambient-root--transparent' : ''
       }`}
       style={immersiveTransition || immersiveShellMotion ? immersiveTimingCssVars() : undefined}
@@ -3598,14 +3733,36 @@ export default function Room() {
         />
       </Suspense>
 
-      <RoomAmbientBackground
-        song={room.current}
-        visualMode={displayVisualMode}
-        isPlaying={Boolean(room.isPlaying)}
-        immersivePanelFocus={immersiveMode ? immersivePanelFocus : null}
-      />
+      {immersiveMode && visibleImmersiveScene !== 'original' ? (
+        <Suspense fallback={null}>
+          <ListeningScene scene={visibleImmersiveScene} song={room.current} />
+        </Suspense>
+      ) : (
+        <RoomAmbientBackground
+          song={room.current}
+          visualMode={immersiveMode && displayVisualMode === 'cover-bg' ? 'emily' : displayVisualMode}
+          isPlaying={Boolean(room.isPlaying)}
+          immersivePanelFocus={immersiveMode ? immersivePanelFocus : null}
+        />
+      )}
 
-      {immersiveMode && (
+      {immersiveMode && !isMdUp && (
+        <>
+          <div className="om-mobile-scene-header">
+            {sceneControl}
+            <button type="button" className="om-scene-select" onClick={handleImmersiveToggle}>退出沉浸</button>
+          </div>
+          <div className="om-mobile-scene-player">
+            {room.current || room.randomLoading || room.randomError ? (
+              <MiniPlayer barClassName="om-mobile-scene-bar" onExpand={handleOpenPlayer} onConfigureRoaming={isOwner ? openRoamingSettings : undefined} />
+            ) : (
+              <PlayModeButton onConfigureRoaming={isOwner ? openRoamingSettings : undefined} />
+            )}
+          </div>
+        </>
+      )}
+
+      {immersiveMode && isMdUp && (
         <Suspense fallback={null}>
           <RoomImmersiveShell
             className={
@@ -3615,10 +3772,8 @@ export default function Room() {
                   ? 'is-shell-exiting'
                   : undefined
             }
-            onExit={() => {
-              if (immersiveTransition) return;
-              setImmersiveExitPromptOpen(true);
-            }}
+            onExit={handleImmersiveToggle}
+            sceneControl={sceneControl}
             onPanelFocusChange={setImmersivePanelFocus}
             searchBar={
               showDesktopSearchOverlay && isCuratedDetailView ? null : immersiveSearchBar
@@ -3695,7 +3850,7 @@ export default function Room() {
             }
             player={
               room.current || room.randomLoading || room.randomError ? (
-                <MiniPlayer variant="immersive" onExpand={handleOpenPlayer} />
+                <MiniPlayer variant="immersive" onExpand={handleOpenPlayer} onConfigureRoaming={isOwner ? openRoamingSettings : undefined} />
               ) : (
                 <div className="mineradio-glass-bar px-4 py-3 text-center text-xs text-white/45">等待播放…</div>
               )
@@ -3883,6 +4038,12 @@ export default function Room() {
         </Suspense>
       ) : null}
 
+      {sharedMembershipEnabled && contributionOpen && (
+        <Suspense fallback={null}>
+          <MusicContributionModal open onClose={() => setContributionOpen(false)} defaultProvider={nickname} />
+        </Suspense>
+      )}
+
       <RoomShareModal
         open={sharePayload !== null}
         shareUrl={sharePayload?.url || ''}
@@ -3902,11 +4063,87 @@ export default function Room() {
       ) : null}
 
       <div
+        ref={setChromeElement}
         className={`room-page-chrome relative z-10 flex min-h-0 flex-1 flex-col transition-opacity duration-200 ${
           immersiveMode || visualFxDragging ? 'pointer-events-none opacity-0' : ''
         }`}
       >
-      <header className={`relative z-30 flex-shrink-0 border-b px-3 py-2 sm:px-4 sm:py-2.5 safe-top ${ambientGlassClass}`} data-guide="room-header">
+      {isWorkspace ? (
+        <div className="om-workspace-shell om-active-workspace h-full">
+          <aside className="om-workspace-rail">
+            <button type="button" className="om-workspace-brand" onClick={() => selectWorkspaceView('home')}><BrandMark className="h-9 w-9 shrink-0" /> OpenMusic</button>
+            <ListeningNavigation view={workspaceView} onSelect={selectWorkspaceView} />
+          </aside>
+          <header className="om-product-home-header om-workspace-topbar relative z-30" data-guide="room-header">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <form
+                className="om-workspace-search min-w-0" role="search" data-guide="room-search"
+                onSubmit={(event) => { event.preventDefault(); if (query.trim()) handleSearch(); }}
+              >
+                <Search size={17} aria-hidden="true" />
+                <input
+                  type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+                  aria-label="搜索歌曲或歌手" placeholder="搜歌曲、歌手或歌单" maxLength={100}
+                />
+                <select aria-label="搜索类型" value={searchMode} onChange={(event) => handleSearchModeChange(event.target.value === 'playlist' ? 'playlist' : 'song')}>
+                  <option value="song">歌曲</option>
+                  <option value="playlist">歌单</option>
+                </select>
+                <button type="submit" disabled={!query.trim() || searching}>搜索</button>
+              </form>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {!accountId && <AccountAccess allowAutoPrompt={false} showSignupLabel />}
+                <ProductActions onImmersive={showImmersiveEntry && !immersiveTransition ? handleImmersiveToggle : undefined} onInvite={() => void startTogether()} />
+                {sharedMembershipEnabled && (
+                  <button type="button" className="om-product-membership" onClick={() => setContributionOpen(true)}><HeartHandshake size={16} aria-hidden="true" />共享会员</button>
+                )}
+                {quickListen ? (
+                  <button type="button" className="om-product-more" onClick={() => setQuickListen(false)}>完整房间</button>
+                ) : (
+                  <button type="button" className="om-product-more" onClick={openRoamingSettings} aria-label="播放设置"><SlidersHorizontal size={17} aria-hidden="true" /></button>
+                )}
+              </div>
+            </div>
+          </header>
+          <div className="om-workspace-main custom-scrollbar">
+            {workspaceView === 'discover' ? (
+              <Suspense fallback={<MusicLoading label="正在加载发现" inline />}>
+                <ListeningDiscovery onPlay={(song) => { void handleWorkspacePlay(song); }} />
+              </Suspense>
+            ) : workspaceView === 'playlists' ? (
+              <Suspense fallback={<MusicLoading label="正在加载歌单" inline />}>
+                <ListeningPlaylists
+                  key={accountId || 'signed-out'} accountId={accountId} favorites={cachedFavorites}
+                  onLogin={() => window.dispatchEvent(new Event('openmusic:account-auth-required'))}
+                  onPlay={(song) => { void handleWorkspacePlay(song); }}
+                  onPlayAll={(songs) => { void handleAddMany(songs); }}
+                />
+              </Suspense>
+            ) : workspaceView === 'together' ? (
+              <section className="om-workspace-panel">
+                <div className="om-workspace-heading"><h1>一起听</h1></div>
+                <button type="button" className="om-workspace-primary" onClick={() => void startTogether()}>{personalWorkspace ? '发起快速共听' : '邀请好友'}</button>
+              </section>
+            ) : (
+              <ListeningOverview
+                current={room.current} playing={room.isPlaying} queue={workspaceQueue || []}
+                favorites={cachedFavorites} recent={recentWorkspaceSongs}
+                onStart={() => selectWorkspaceView('discover')}
+                onToggle={canControlPlayback || room.memberPauseEnabled ? () => { void togglePlay(!room.isPlaying); } : undefined}
+                onPlay={(song) => { void handleWorkspacePlay(song); }}
+                onFavorites={openFavorites}
+                onRecent={() => setSongHistoryOpen(true)}
+                onQuick={() => void startTogether()}
+                onLobby={personalWorkspace ? leaveForLobby : () => setQuickListen(false)}
+                status={personalWorkspace ? '自己听' : '一起听'}
+              />
+            )}
+          </div>
+          <div className="om-active-mobile-nav"><ListeningNavigation view={workspaceView} onSelect={selectWorkspaceView} mobile /></div>
+        </div>
+      ) : (
+        <>
+      <header className={`om-product-room-header relative z-30 flex-shrink-0 border-b px-3 py-2 sm:px-4 sm:py-2.5 safe-top ${ambientGlassClass}`} data-guide="room-header">
 
         <div className="mx-auto flex max-w-[1680px] flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
 
@@ -4187,43 +4424,17 @@ export default function Room() {
                 </Tooltip>
               )}
 
-              {showImmersiveEntry ? (
-                <Tooltip side="bottom" content={immersiveMode ? '退出沉浸模式' : '沉浸模式：全屏视觉，边缘滑出点歌/队列/聊天'}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      markGuideFeatureUsed('room-header');
-                      handleImmersiveToggle();
-                    }}
-                    disabled={Boolean(immersiveTransition)}
-                    className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-white/[0.08] disabled:pointer-events-none disabled:opacity-50 min-[1200px]:px-2.5 ${
-                      immersiveMode ? 'bg-violet-400/12 text-violet-300' : 'text-netease-muted hover:text-white'
-                    }`}
-                    aria-label={immersiveMode ? '退出沉浸模式' : '进入沉浸模式'}
-                    aria-pressed={immersiveMode}
-                  >
-                    <Maximize2 className="h-4 w-4 shrink-0" />
-                    <span className="hidden min-[1200px]:inline">{immersiveMode ? '沉浸中' : '沉浸模式'}</span>
-                  </button>
-                </Tooltip>
-              ) : null}
+              <ProductActions
+                onImmersive={showImmersiveEntry && !immersiveTransition ? handleImmersiveToggle : undefined}
+                onInvite={() => void startTogether()}
+              />
 
-              <span aria-hidden="true" className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-white/10 sm:block" />
-
-              <Tooltip side="bottom" content="分享房间">
-                <button
-                  type="button"
-                  onClick={() => {
-                    markGuideFeatureUsed('room-header');
-                    handleOpenRoomShare();
-                  }}
-                  className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs text-netease-muted transition-colors hover:bg-white/[0.08] hover:text-white min-[1200px]:px-2.5"
-                  aria-label="分享房间"
-                >
-                  <Share2 className="h-4 w-4 shrink-0" />
-                  <span className="hidden min-[1200px]:inline">分享房间</span>
+              {sharedMembershipEnabled && (
+                <button type="button" className="om-product-membership" onClick={() => setContributionOpen(true)}>
+                  <HeartHandshake size={16} aria-hidden="true" />
+                  <span>共享会员</span>
                 </button>
-              </Tooltip>
+              )}
 
               <div ref={roomSwitcherRef} className="relative shrink-0">
                 <Tooltip side="bottom" content="切换房间" disabled={roomSwitcherOpen}>
@@ -4465,6 +4676,8 @@ export default function Room() {
         </div>
 
       </div>
+        </>
+      )}
 
       {/* 搜索结果弹层（移动端底部抽屉 / 桌面居中弹窗） */}
       {showDesktopSearchOverlay && !immersiveMode && (
@@ -4898,18 +5111,16 @@ export default function Room() {
         )}
 
       {(room.current || room.randomLoading || room.randomError) && !(pureMode && purePlayerHidden) && !immersiveMode ? (
-        <MiniPlayer onExpand={handleOpenPlayer} barClassName={ambientGlassClass} />
+        <MiniPlayer onExpand={handleOpenPlayer} barClassName={ambientGlassClass} onConfigureRoaming={isOwner ? openRoamingSettings : undefined} />
       ) : (
         !immersiveMode && !(pureMode && purePlayerHidden) && (
           <div
             data-guide="room-player"
-            className="pointer-events-none fixed bottom-0 left-0 right-0 z-40 h-[4.75rem] opacity-0 pb-[env(safe-area-inset-bottom,0px)]"
-            aria-hidden
+            className="room-player-bar fixed bottom-0 left-0 right-0 z-40 flex min-h-[4.25rem] items-center justify-between gap-2 px-4 pb-[env(safe-area-inset-bottom,0px)] sm:px-7"
           >
-            <div
-              data-guide="room-report"
-              className="absolute bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] right-3 h-9 w-9 sm:right-5"
-            />
+            <span className="text-sm font-medium">暂无歌曲，搜索或选一首播放</span>
+            <PlayModeButton onConfigureRoaming={isOwner ? openRoamingSettings : undefined} />
+            <span data-guide="room-report" className="sr-only" />
           </div>
         )
       )}

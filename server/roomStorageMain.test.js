@@ -76,3 +76,22 @@ test('删房清主快照：主快照、房间索引与账户索引一并移除',
   assert.deepEqual(await listRoomIdsForAccount('acct_1234567890abcdef'), [], '账户房间索引应移除');
   assert.deepEqual(await loadAllRoomsFromStorage(), []);
 });
+
+test('独听快照可恢复且不会进入上游公开索引或账户公共房间索引', async () => {
+  const client = createFakeRedis();
+  _setRoomStorageClientForTests(client);
+  const ownerAccountId = 'acct_personal_storage';
+  await client.sAdd('openmusic:room_ids', 'PERSONAL1');
+  await saveRoomToStorage(snapshot('PERSONAL1', { personal: true, ownerAccountId }));
+
+  assert.deepEqual(await client.sMembers('openmusic:room_ids'), []);
+  assert.deepEqual(await listRoomIdsForAccount(ownerAccountId), []);
+  const [loaded] = await loadAllRoomsFromStorage();
+  assert.equal(loaded.id, 'PERSONAL1');
+  assert.equal(loaded.personal, true);
+  assert.equal(loaded.ownerAccountId, ownerAccountId);
+
+  await deleteRoomFromStorage('PERSONAL1', ownerAccountId);
+  assert.deepEqual(await client.sMembers('openmusic:personal_room_ids'), []);
+  assert.deepEqual(await loadAllRoomsFromStorage(), []);
+});

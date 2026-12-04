@@ -102,6 +102,7 @@ import { GUEST_CLIENT_NETWORK_BINDING_TTL_SEC, resolveBoundClientNetwork } from 
 import { shouldIssueGuestHandoff, shouldMigrateFavorites, shouldRefreshRoomIdentity } from './sessionIdentity.js';
 import {
   createRoom,
+  getPersonalRoomForAccount,
   getRoomPublic,
   getRoomCustomCoverAsset,
   getRoom,
@@ -227,7 +228,7 @@ import { createNeteasePlaylistSearchHandler } from './neteasePlaylistSearch.js';
 import { getHotSongs } from './songHotRank.js';
 import { fetchMusicSuggestions } from './musicSuggestions.js';
 import { normalizeMetingFailure } from './metingError.js';
-import { hasRedisEnvConfig, createFavoriteShare, revokeFavoriteShare, importFavoriteShare, importFavoriteSongs, importFavoriteCategories, listFavoriteSongs, listFavoriteCategories, createFavoriteCategory, renameFavoriteCategory, deleteFavoriteCategory, previewFavoriteShare, setFavoriteSong, setFavoriteCategory, getRedisClient, addRoomToAccountIndex, listRoomIdsForAccount, retainMigratedFavoriteSource } from './roomStorage.js';
+import { hasRedisEnvConfig, createFavoriteShare, revokeFavoriteShare, importFavoriteShare, importFavoriteSongs, importFavoriteCategories, listFavoriteSongs, listFavoriteCategories, createFavoriteCategory, renameFavoriteCategory, deleteFavoriteCategory, previewFavoriteShare, setFavoriteSong, setFavoriteCategory, getRedisClient, addRoomToAccountIndex, listRoomIdsForAccount, retainMigratedFavoriteSource, deleteRoomFromStorage } from './roomStorage.js';
 import { analyzeFavoritesMigration, filterFavoriteCategories } from './favoritesSync.js';
 import { sanitizeFavoriteSongInput } from './favoriteSongInput.js';
 import {
@@ -355,7 +356,10 @@ const accountMusic = createAccountMusicService({
 const accountDeletion = createAccountDeletionService({
   getStore: getRedisClient,
   beforeDelete: async (id) => {
-    if (listRoomIds().some(roomId => getRoomInternal(roomId)?.ownerAccountId === id)) {
+    if (listRoomIds().some((roomId) => {
+      const room = getRoomInternal(roomId);
+      return room?.ownerAccountId === id && !room.personal;
+    })) {
       throw new AccountAuthError('ACCOUNT_HAS_OWNED_ROOMS', '请先解散或转让自己创建的房间，再注销账户', 409);
     }
     await flushAllPendingRoomPersists();
@@ -366,6 +370,11 @@ const accountDeletion = createAccountDeletionService({
     io.in(`account:${id}`).disconnectSockets(true);
   },
   cleanup: async (id, roomUserId) => {
+    const personal = getPersonalRoomForAccount(id);
+    if (personal) {
+      adminDestroyRoom(personal.id);
+      await deleteRoomFromStorage(personal.id, id);
+    }
     await Promise.all(['netease', 'tencent', 'kugou', 'qishui'].map(platform => accountMusic.remove(id, platform)));
     await unlinkAllDevicesForUser(roomUserId);
     removeMemberAiContext(roomUserId);
@@ -4099,6 +4108,8 @@ app.get('/api/rooms/random-match', (req, res) => {
   res.json(room);
 });
 
+const startingPersonalRooms = new Map();
+
 app.post('/api/rooms', async (req, res) => {
   const createIp = getRequestIp(req);
   const createDeviceId = resolveDeviceIdFromCookieHeader(req.headers?.cookie || '');
@@ -4114,7 +4125,15 @@ app.post('/api/rooms', async (req, res) => {
 
   const name = req.body?.name;
   const password = req.body?.password;
+  const personal = req.body?.personal === true;
+  const quickFrom = req.body?.quickFrom;
+  if (quickFrom !== undefined && (personal || typeof quickFrom !== 'string' || !/^[A-Z0-9]{6}$/.test(quickFrom) || typeof password !== 'string' || !password.trim())) {
+    return res.status(400).json({ error: '共听邀请需要有效的独听房间及房间密码', code: 'QUICK_INVITE_INVALID' });
+  }
   const account = await resolveAccountFromRequest(req);
+  if ((personal || quickFrom) && !account) {
+    return res.status(401).json({ error: '请先登录账户，再开始独听', code: 'ACCOUNT_AUTH_REQUIRED' });
+  }
   const musicOwner = account || await resolveAnonymousAccount(req);
   if (!musicOwner) return res.status(401).json({ error: '请先登录账户', code: 'ACCOUNT_AUTH_REQUIRED' });
   const accountRoomUserId = account ? await syncAccountRoomIdentity(req, res, account) : null;
@@ -4124,8 +4143,38 @@ app.post('/api/rooms', async (req, res) => {
     return res.status(401).json({ error: '会话未就绪，请刷新页面后重试' });
   }
 
+  const quickSource = quickFrom ? getRoomInternal(quickFrom) : null;
+  if (quickFrom && (!quickSource?.personal || quickSource.ownerAccountId !== account.id || quickSource.creatorId !== creatorId)) {
+    return res.status(404).json({ error: '独听房间不存在', code: 'QUICK_SOURCE_NOT_FOUND' });
+  }
+
+  if (personal) {
+    let pending = startingPersonalRooms.get(account.id);
+    if (!pending) {
+      pending = (async () => {
+        const existing = getPersonalRoomForAccount(account.id);
+        const room = existing || await createRoom({
+          name: '自己听',
+          creatorId,
+          creatorIp: createIp,
+          ownerAccountId: account.id,
+          personal: true,
+        });
+        // 账户会员沿用现有恢复流程，Redis 和云端共享会员保持原有选择规则。
+        return await restoreAccountMusicToRoom(account.id, room);
+      })().finally(() => startingPersonalRooms.delete(account.id));
+      startingPersonalRooms.set(account.id, pending);
+    }
+    try {
+      const room = await pending;
+      return res.json({ id: room.id, name: room.name });
+    } catch {
+      return res.status(503).json({ error: '独听会话暂不可用，请稍后重试', code: 'PERSONAL_ROOM_UNAVAILABLE' });
+    }
+  }
+
   // 先复用空闲自建房，避免冷却把「再建一次」误拦成失败
-  const idleOwned = findIdleOwnedRoom({
+  const idleOwned = quickSource ? null : findIdleOwnedRoom({
     creatorId,
     creatorDeviceId: createDeviceId,
   });
@@ -4212,6 +4261,7 @@ app.post('/api/rooms', async (req, res) => {
     creatorDeviceId: createDeviceId,
     creatorIp: createIp,
     ownerAccountId: account?.id || null,
+    quickSource,
   });
   if (room?.error) {
     return res.status(400).json({ error: room.error });
@@ -4271,7 +4321,7 @@ app.post('/api/account/rooms/:id/claim', async (req, res) => {
   const room = getRoomInternal(req.params.id);
   const identity = resolveIdentityFromRequest(req);
   const deviceId = resolveDeviceIdFromCookieHeader(req.headers?.cookie || '');
-  if (!room) return res.status(404).json({ error: '房间不存在', code: 'ROOM_NOT_FOUND' });
+  if (!room || room.personal) return res.status(404).json({ error: '房间不存在', code: 'ROOM_NOT_FOUND' });
   const hasCreatorProof = Boolean(
     identity?.userId && identity.userId === room.creatorId,
   ) || Boolean(deviceId && deviceId === room.creatorDeviceId);
@@ -4376,7 +4426,7 @@ app.get('/api/rooms/:id/cover', async (req, res) => {
     });
   }
   const roomId = String(req.params.id || '').trim().toUpperCase();
-  if (!/^[A-Z0-9_-]{4,64}$/u.test(roomId)) {
+  if (!/^[A-Z0-9_-]{4,64}$/u.test(roomId) || getRoomInternal(roomId)?.personal) {
     return res.status(404).end();
   }
   const asset = getRoomCustomCoverAsset(roomId);
@@ -5610,6 +5660,7 @@ io.on('connection', (socket) => {
     // TV/只读进房使用临时 userId，不可走设备绑定恢复房主（否则会把 creatorId 偷给电视机）。
     const auth = await verifyRoomPassword(id, password, {
       clientId: userId,
+      accountId: socket.data.anonymous ? null : socket.data.accountId,
       deviceId: readOnly ? null : deviceId,
       readOnly: Boolean(readOnly),
     });

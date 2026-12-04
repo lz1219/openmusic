@@ -10,6 +10,7 @@ import { appendMissingFavoriteSongs } from './favoritesSync.js';
 import { expireMigratedFavoriteSource } from './favoriteRetention.js';
 
 export const ROOM_IDS_KEY = 'openmusic:room_ids';
+const PERSONAL_ROOM_IDS_KEY = 'openmusic:personal_room_ids';
 export const roomKey = (id) => `openmusic:room:${id}`;
 const accountRoomsKey = (accountId) => `openmusic:account:rooms:${accountId}`;
 const log = createLogger('room-storage');
@@ -156,50 +157,52 @@ export async function loadAllRoomsFromStorage() {
 
   const rooms = [];
   const seen = new Set();
-  for await (const batch of redisClient.sScanIterator(ROOM_IDS_KEY, { COUNT: 100 })) {
-    const ids = batch.filter(id => !seen.has(id));
-    ids.forEach(id => seen.add(id));
-    for (let offset = 0; offset < ids.length; offset += 100) {
-      const chunk = ids.slice(offset, offset + 100);
-      const values = await redisClient.mGet(chunk.map(roomKey));
-      const parsedRooms = [];
-      for (let index = 0; index < values.length; index++) {
-        if (!values[index]) continue;
-        try {
-          parsedRooms.push(JSON.parse(values[index]));
-        } catch (err) {
-          incrementMetric('redis_error_total', { phase: 'load_room' });
-          log.warn('redis_room_payload_invalid', { roomId: chunk[index], error: err });
-        }
-      }
-      // chat 列表按 chunk 并行加载，避免房间多时逐房串行往返拖慢启动
-      await Promise.all(parsedRooms.map(async (room) => {
-        try {
-          if (Array.isArray(room.messages)) {
-            // 旧格式：聊天内嵌在快照里。内存中照常交给 restore 使用，
-            // 同时迁移到独立 chat 列表并把主快照改写为新格式（幂等，失败下次启动重试）。
-            const legacyMessages = room.messages;
-            try {
-              await roomChatStore.migrateLegacy(room.id, legacyMessages);
-              // 注意：此处 room.musicAccountSecrets 仍是存储形态（密文），必须原样写回，禁止二次加密
-              const migrated = { ...room, chatStorageVersion: ROOM_CHAT_STORAGE_VERSION };
-              delete migrated.messages;
-              await redisClient.set(roomKey(room.id), JSON.stringify(migrated));
-            } catch (migrationErr) {
-              incrementMetric('redis_error_total', { phase: 'migrate_room_chat' });
-              log.warn('redis_room_chat_migration_failed', { roomId: room.id, error: migrationErr });
-            }
-          } else {
-            room.messages = await roomChatStore.loadChat(room.id);
-            roomChatStore.noteLoaded(room.id, room.messages);
+  for (const indexKey of [ROOM_IDS_KEY, PERSONAL_ROOM_IDS_KEY]) {
+    for await (const batch of redisClient.sScanIterator(indexKey, { COUNT: 100 })) {
+      const ids = batch.filter(id => !seen.has(id));
+      ids.forEach(id => seen.add(id));
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        const chunk = ids.slice(offset, offset + 100);
+        const values = await redisClient.mGet(chunk.map(roomKey));
+        const parsedRooms = [];
+        for (let index = 0; index < values.length; index++) {
+          if (!values[index]) continue;
+          try {
+            parsedRooms.push(JSON.parse(values[index]));
+          } catch (err) {
+            incrementMetric('redis_error_total', { phase: 'load_room' });
+            log.warn('redis_room_payload_invalid', { roomId: chunk[index], error: err });
           }
-          room.musicAccountSecrets = decryptRoomSecrets(room.musicAccountSecrets, room.id);
-          rooms.push(room);
-        } catch (err) {
-          incrementMetric('redis_error_total', { phase: 'load_room' });
-          log.warn('redis_room_payload_invalid', { roomId: room.id, error: err });
         }
-      }));
+        // chat 列表按 chunk 并行加载，避免房间多时逐房串行往返拖慢启动
+        await Promise.all(parsedRooms.map(async (room) => {
+          try {
+            if (Array.isArray(room.messages)) {
+              // 旧格式：聊天内嵌在快照里。内存中照常交给 restore 使用，
+              // 同时迁移到独立 chat 列表并把主快照改写为新格式（幂等，失败下次启动重试）。
+              const legacyMessages = room.messages;
+              try {
+                await roomChatStore.migrateLegacy(room.id, legacyMessages);
+                // 注意：此处 room.musicAccountSecrets 仍是存储形态（密文），必须原样写回，禁止二次加密
+                const migrated = { ...room, chatStorageVersion: ROOM_CHAT_STORAGE_VERSION };
+                delete migrated.messages;
+                await redisClient.set(roomKey(room.id), JSON.stringify(migrated));
+              } catch (migrationErr) {
+                incrementMetric('redis_error_total', { phase: 'migrate_room_chat' });
+                log.warn('redis_room_chat_migration_failed', { roomId: room.id, error: migrationErr });
+              }
+            } else {
+              room.messages = await roomChatStore.loadChat(room.id);
+              roomChatStore.noteLoaded(room.id, room.messages);
+            }
+            room.musicAccountSecrets = decryptRoomSecrets(room.musicAccountSecrets, room.id);
+            rooms.push(room);
+          } catch (err) {
+            incrementMetric('redis_error_total', { phase: 'load_room' });
+            log.warn('redis_room_payload_invalid', { roomId: room.id, error: err });
+          }
+        }));
+      }
     }
   }
 
@@ -223,8 +226,16 @@ async function saveRoomToStorageNow(roomSnapshot) {
       persisted.chatStorageVersion = ROOM_CHAT_STORAGE_VERSION;
     }
     const payload = JSON.stringify(persisted);
-    const transaction = redisClient.multi().set(roomKey(roomSnapshot.id), payload).sAdd(ROOM_IDS_KEY, roomSnapshot.id);
-    if (roomSnapshot.ownerAccountId) transaction.sAdd(accountRoomsKey(roomSnapshot.ownerAccountId), String(roomSnapshot.id).trim().toUpperCase());
+    const transaction = redisClient.multi().set(roomKey(roomSnapshot.id), payload);
+    if (roomSnapshot.personal) {
+      // 上游版本只读取公开索引。回退时独听房间仍不会作为公开房恢复。
+      transaction.sAdd(PERSONAL_ROOM_IDS_KEY, roomSnapshot.id).sRem(ROOM_IDS_KEY, roomSnapshot.id);
+    } else {
+      transaction.sAdd(ROOM_IDS_KEY, roomSnapshot.id);
+    }
+    if (roomSnapshot.ownerAccountId && !roomSnapshot.personal) {
+      transaction.sAdd(accountRoomsKey(roomSnapshot.ownerAccountId), String(roomSnapshot.id).trim().toUpperCase());
+    }
     await transaction.exec();
   } catch (err) {
     incrementMetric('redis_error_total', { phase: 'save_room' });
@@ -280,7 +291,8 @@ export async function deleteRoomFromStorage(roomId, accountId = '') {
   return enqueueRoomStorageOperation(roomId, async () => {
     roomChatStore.forget(roomId);
     try {
-      const transaction = redisClient.multi().del(roomKey(roomId)).del(roomChatKey(roomId)).sRem(ROOM_IDS_KEY, roomId);
+      const transaction = redisClient.multi().del(roomKey(roomId)).del(roomChatKey(roomId))
+        .sRem(ROOM_IDS_KEY, roomId).sRem(PERSONAL_ROOM_IDS_KEY, roomId);
       if (accountId) transaction.sRem(accountRoomsKey(accountId), String(roomId || '').trim().toUpperCase());
       await transaction.exec();
     } catch (err) {

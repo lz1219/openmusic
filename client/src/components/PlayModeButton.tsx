@@ -1,18 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, ChevronRight } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Radio } from 'lucide-react';
 import { useRoomStore } from '../stores/roomStore';
 import { useSocket } from '../hooks/useSocket';
 import {
-  nextPlayMode,
   normalizePlayMode,
   PLAY_MODE_META,
   PLAY_MODE_ORDER,
   resolvePlayModeSelection,
-  shouldOpenPlayModeMenu,
   type PlayMode,
 } from '../lib/playMode';
-import { isMobileDevice } from '../lib/audioUnlock';
 import Tooltip from './Tooltip';
 import { useSiteFeaturesStore } from '../stores/siteFeaturesStore';
 import { getFmSourceLabel, normalizeFmSource, type FmSource } from '../api/music/fmMode';
@@ -20,14 +17,14 @@ import { getFmSourceLabel, normalizeFmSource, type FmSource } from '../api/music
 interface Props {
   className?: string;
   iconClassName?: string;
+  onConfigureRoaming?: () => void;
 }
 
 type MenuPosition = { left: number; top: number };
 
 const PLAY_MODE_MENU_WIDTH = 280;
-const PLAY_MODE_MENU_HEIGHT = 400;
+const PLAY_MODE_MENU_HEIGHT = 460;
 const PLAY_MODE_MENU_GAP = 8;
-const MOBILE_DOUBLE_CLICK_DELAY = 280;
 
 function clampMenuPosition(left: number, top: number): MenuPosition {
   const maxLeft = Math.max(PLAY_MODE_MENU_GAP, window.innerWidth - PLAY_MODE_MENU_WIDTH - PLAY_MODE_MENU_GAP);
@@ -36,13 +33,6 @@ function clampMenuPosition(left: number, top: number): MenuPosition {
     left: Math.min(Math.max(left, PLAY_MODE_MENU_GAP), maxLeft),
     top: Math.min(Math.max(top, PLAY_MODE_MENU_GAP), maxTop),
   };
-}
-
-function getMenuPositionAtPoint(x: number, y: number): MenuPosition {
-  const top = y + PLAY_MODE_MENU_HEIGHT + PLAY_MODE_MENU_GAP > window.innerHeight - PLAY_MODE_MENU_GAP
-    ? y - PLAY_MODE_MENU_HEIGHT - PLAY_MODE_MENU_GAP
-    : y + PLAY_MODE_MENU_GAP;
-  return clampMenuPosition(x, top);
 }
 
 function getMenuPositionForButton(button: HTMLButtonElement): MenuPosition {
@@ -65,6 +55,7 @@ function showPlayModeToast(message: string, type: 'success' | 'error'): void {
 export default function PlayModeButton({
   className = '',
   iconClassName = 'h-4 w-4',
+  onConfigureRoaming,
 }: Props) {
   const playMode = useRoomStore((s) => normalizePlayMode(s.room?.playMode));
   const canControl = useRoomStore((s) => s.canControlPlayback);
@@ -82,30 +73,15 @@ export default function PlayModeButton({
   const [artistError, setArtistError] = useState('');
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const pendingClickRef = useRef<number | null>(null);
-  const isMobile = isMobileDevice();
+  const menuId = useId();
   const meta = PLAY_MODE_META[playMode];
-  const nextMode = nextPlayMode(playMode);
-  const nextMeta = PLAY_MODE_META[nextMode];
   const Icon = meta.Icon;
 
-  const clearPendingClick = useCallback(() => {
-    if (pendingClickRef.current === null) return;
-    window.clearTimeout(pendingClickRef.current);
-    pendingClickRef.current = null;
-  }, []);
-
-  const closeMenu = useCallback(() => {
+  const closeMenu = useCallback((restoreFocus = false) => {
     setMenuOpen(false);
     setMenuPosition(null);
+    if (restoreFocus) buttonRef.current?.focus();
   }, []);
-
-  const openMenuAtPoint = useCallback((x: number, y: number) => {
-    if (busy) return;
-    setArtistEditorOpen(false);
-    setMenuPosition(getMenuPositionAtPoint(x, y));
-    setMenuOpen(true);
-  }, [busy]);
 
   const openMenuForButton = useCallback(() => {
     if (busy || !buttonRef.current) return;
@@ -129,8 +105,7 @@ export default function PlayModeButton({
       return;
     }
 
-    setMenuOpen(false);
-    setMenuPosition(null);
+    closeMenu(true);
     setBusy(true);
     try {
       const res = await setRoomPlayMode(mode);
@@ -144,7 +119,7 @@ export default function PlayModeButton({
     } finally {
       setBusy(false);
     }
-  }, [artistShuffle, busy, canControl, enabledSources, fmSource, menuOpen, setRoomPlayMode]);
+  }, [artistShuffle, busy, canControl, closeMenu, enabledSources, fmSource, menuOpen, setRoomPlayMode]);
 
   const submitArtist = async () => {
     if (!canControl || busy) return;
@@ -160,7 +135,7 @@ export default function PlayModeButton({
         setArtistError(res.error || '歌手无效，未找到可播放歌曲');
         return;
       }
-      closeMenu();
+      closeMenu(true);
       showPlayModeToast(`歌手随机：${artist.trim()}`, 'success');
     } catch {
       setArtistError('查找歌手歌曲失败，请稍后重试');
@@ -169,48 +144,20 @@ export default function PlayModeButton({
     }
   };
 
-  const handleCycle = useCallback(() => {
-    void selectPlayMode(nextMode);
-  }, [nextMode, selectPlayMode]);
-
-  const handleClick = useCallback(() => {
-    if (!isMobile) {
-      handleCycle();
-      return;
-    }
-
-    if (pendingClickRef.current !== null) {
-      clearPendingClick();
-      openMenuForButton();
-      return;
-    }
-
-    pendingClickRef.current = window.setTimeout(() => {
-      pendingClickRef.current = null;
-      handleCycle();
-    }, MOBILE_DOUBLE_CLICK_DELAY);
-  }, [clearPendingClick, handleCycle, isMobile, openMenuForButton]);
-
-  const handleContextMenu = useCallback((event: MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    if (!shouldOpenPlayModeMenu('contextmenu', isMobile)) return;
-    openMenuAtPoint(event.clientX, event.clientY);
-  }, [isMobile, openMenuAtPoint]);
-
-  const handleDoubleClick = useCallback((event: MouseEvent<HTMLButtonElement>) => {
-    if (!shouldOpenPlayModeMenu('doubleclick', isMobile)) return;
-    event.preventDefault();
-    clearPendingClick();
-    openMenuForButton();
-  }, [clearPendingClick, isMobile, openMenuForButton]);
-
-  useEffect(() => () => clearPendingClick(), [clearPendingClick]);
+  useEffect(() => {
+    if (!menuOpen || artistEditorOpen) return;
+    const menu = menuRef.current;
+    const option = menu?.querySelector<HTMLButtonElement>(
+      '[role="menuitemradio"][aria-checked="true"]:not(:disabled)',
+    );
+    (option ?? menu)?.focus();
+  }, [artistEditorOpen, menuOpen]);
 
   useEffect(() => {
     if (!menuOpen) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenu();
+      if (event.key === 'Escape') closeMenu(true);
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -222,40 +169,36 @@ export default function PlayModeButton({
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange, true);
     };
   }, [closeMenu, menuOpen]);
 
   const tip = canControl
-    ? `当前：${meta.label}${playMode === 'artist-shuffle' && artistShuffle ? `（${artistShuffle.artist}）` : ''}，点击切换为${nextMeta.label}；${isMobile ? '双击展开选项' : '右键展开选项'}`
-    : `当前：${meta.label}（仅房主或管理员可切换）`;
+    ? `播放方式 · ${meta.label}`
+    : `播放方式 · ${meta.label}（仅房主或管理员可切换）`;
 
   return (
     <>
-      <Tooltip content={tip} tapToShow={!canControl}>
+      <Tooltip content={tip}>
         <button
           ref={buttonRef}
           type="button"
-          onClick={handleClick}
-          onContextMenu={handleContextMenu}
-          onDoubleClick={handleDoubleClick}
-          disabled={busy}
+          onClick={() => { if (menuOpen) closeMenu(true); else openMenuForButton(); }}
           className={`inline-flex min-h-[40px] min-w-[40px] flex-shrink-0 items-center justify-center rounded-full transition-[color,background-color,opacity,transform] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-netease-red/70 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-wait disabled:opacity-50 ${
-            !canControl ? 'cursor-not-allowed opacity-50' : 'active:scale-95'
+            busy ? 'cursor-wait opacity-60' : 'active:scale-95'
           } ${
             playMode === 'order'
               ? 'text-netease-muted hover:bg-white/10 hover:text-white'
               : 'text-netease-red hover:bg-netease-red/15'
           } ${className}`}
           aria-label={tip}
-          aria-disabled={!canControl || busy}
+          aria-disabled={busy}
           aria-busy={busy}
           aria-haspopup="menu"
+          aria-controls={menuOpen ? menuId : undefined}
           aria-expanded={menuOpen}
           data-play-mode={playMode}
         >
@@ -266,12 +209,23 @@ export default function PlayModeButton({
       {menuOpen && menuPosition && createPortal(
         <div
           ref={menuRef}
+          id={menuId}
           role={artistEditorOpen ? 'dialog' : 'menu'}
-          aria-label={artistEditorOpen ? '歌手随机设置' : '播放顺序选项'}
+          aria-label={artistEditorOpen ? '歌手随机设置' : '播放方式选项'}
           tabIndex={-1}
           className="om-glass-popover fixed z-[230] max-h-[calc(100vh-16px)] w-[280px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border p-1.5 text-white animate-fade-in"
           style={{ left: menuPosition.left, top: menuPosition.top }}
-          onContextMenu={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            if (artistEditorOpen || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+            const options = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)')];
+            if (!options.length) return;
+            event.preventDefault();
+            const focused = options.indexOf(document.activeElement as HTMLButtonElement);
+            const index = event.key === 'Home' ? 0
+              : event.key === 'End' ? options.length - 1
+              : (focused + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+            options[index]?.focus();
+          }}
         >
           {artistEditorOpen ? (
             <form className="space-y-3 p-2.5" onSubmit={(event) => { event.preventDefault(); void submitArtist(); }}>
@@ -333,6 +287,20 @@ export default function PlayModeButton({
               );
             })}
           </div>
+          {onConfigureRoaming && (
+            <div className="mt-1 border-t border-white/10 pt-1">
+              <button
+                type="button"
+                role="menuitem"
+                className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-white/75 hover:bg-white/10 hover:text-white"
+                onClick={() => { closeMenu(true); onConfigureRoaming(); }}
+              >
+                <Radio className="h-4 w-4 shrink-0" />
+                <span className="flex-1">私人漫游、歌单漫游</span>
+                <ChevronRight className="h-4 w-4 shrink-0" />
+              </button>
+            </div>
+          )}
           </>}
         </div>,
         document.body,

@@ -1,17 +1,24 @@
 import RoomCardBadges from '../components/RoomCardBadges';
 import { Suspense, lazy, useState, useEffect, useCallback, useMemo, memo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Users, ArrowRight, Lock, ListMusic,
-  Loader2, RefreshCw, Plus, X, Disc3, Sparkles, Github, History, HeartHandshake, Heart,
-  Play, Activity, Search, ShieldCheck, Download, Shuffle
+  Loader2, RefreshCw, Plus, X, Disc3, Sparkles, History, HeartHandshake,
+  Play, Activity, Search, ShieldCheck, Download, Shuffle, Headphones, LogIn, SkipBack, SkipForward, ListOrdered
 } from 'lucide-react';
 import { createRoom, checkRoom, consumePrefetchedRooms, listRooms, randomMatchRoom } from '../api/meting';
 import { useRoomStore } from '../stores/roomStore';
 import { useSocket } from '../hooks/useSocket';
 import { isHostPageHidden, subscribeHostVisibility } from '../hooks/useVisualRenderPolicy';
-import type { RoomSummary } from '../types';
-import { usePageSeo, useSiteSeoConfig } from '../lib/seo';
+import type { RoomSummary, Song } from '../types';
+import { usePageSeo } from '../lib/seo';
+import { searchAllSongs } from '../api/music';
+import { importPlaylist, searchPlaylists, type PlaylistSearchItem } from '../api/music/playlist';
+import { useFavorites } from '../hooks/useFavorites';
+import {
+  ListeningNavigation, ListeningOverview, ListeningTrackRows, TogetherActions, type ListeningView,
+} from '../components/ListeningWorkspace';
+import { readListeningHistory } from '../lib/listeningHistory';
 import { partitionRoomsByRecent, sortRecentRooms } from '../lib/recentRooms';
 import { getStoredRoomPassword } from '../lib/roomPassword';
 import { areRoomListsEqual, isLobbyHardLocked, sortLobbyRooms } from '../lib/roomListCompare';
@@ -25,27 +32,21 @@ import {
 } from '../lib/siteAnnouncement';
 import Tooltip from '../components/Tooltip';
 import Toast from '../components/Toast';
+import ProductActions from '../components/ProductActions';
 
 const ClientDownloadModal = lazy(() => import('../components/ClientDownloadModal'));
 const MusicContributionModal = lazy(() => import('../components/MusicContributionModal'));
+const ListeningDiscovery = lazy(() => import('../components/ListeningDiscovery'));
+const ListeningPlaylists = lazy(() => import('../components/ListeningPlaylists'));
 const SiteAnnouncementPopup = lazy(() => import('../components/SiteAnnouncementPopup'));
 const UserGuideTour = lazy(() => import('../components/UserGuideTour'));
 import BrandMark from '../components/BrandMark';
-import HomeAuroraBackdrop from '../components/react-bits/HomeAuroraBackdrop';
-import { isWeakPlaybackDevice } from '../lib/weakPlaybackDevice';
-import GradientText from '../components/react-bits/GradientText';
-import ShinyText from '../components/react-bits/ShinyText';
-import SpotlightCard from '../components/react-bits/SpotlightCard';
-import BlurText from '../components/react-bits/BlurText';
-import Magnet from '../components/react-bits/Magnet';
 import TiltedCard from '../components/react-bits/TiltedCard';
-import BorderGlow from '../components/react-bits/BorderGlow';
 import { getRememberedAdminEntryPath } from '../lib/adminEntryShortcut';
 import { markGuideFeatureUsed } from '../lib/userGuide';
 import { useSiteFeaturesStore } from '../stores/siteFeaturesStore';
 import type { MusicAccountPlatform } from '../lib/musicAccountQr';
-import { fetchDonations, type DonationEntry } from '../lib/donations';
-import { headerIconCls, headerPillCls } from '../lib/homeHeaderActions';
+import { headerIconCls } from '../lib/homeHeaderActions';
 import AccountAccess from '../components/AccountAccess';
 import { fetchAccountSession, persistAccountNickname } from '../lib/accountAuth';
 import { ensureFreshAccountAccess, hasAnonymousAccess } from '../lib/accountAccessSession';
@@ -71,33 +72,6 @@ function lobbyDirectCoverUrl(pic?: string): string | null {
   }
   return resizeCoverUrl(raw, 'thumb');
 }
-
-function GiteeIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 1024 1024" fill="currentColor" className={className} aria-hidden>
-      <path d="M512 1024q-104 0-199-40-92-39-163-110T40 711Q0 616 0 512t40-199Q79 221 150 150T313 40q95-40 199-40t199 40q92 39 163 110t110 163q40 95 40 199t-40 199q-39 92-110 163T711 984q-95 40-199 40z m259-569H480q-10 0-17.5 7.5T455 480v64q0 10 7.5 17.5T480 569h177q11 0 18.5 7.5T683 594v13q0 31-22.5 53.5T607 683H367q-11 0-18.5-7.5T341 657V417q0-31 22.5-53.5T417 341h354q11 0 18-7t7-18v-63q0-11-7-18t-18-7H417q-38 0-72.5 14T283 283q-27 27-41 61.5T228 417v354q0 11 7 18t18 7h373q46 0 85.5-22.5t62-62Q796 672 796 626V480q0-10-7-17.5t-18-7.5z" />
-    </svg>
-  );
-}
-
-/** 逐字母渐变色：品牌红 → 玫红 → 紫，跨整个词插值（hover 时逐字点亮） */
-function buildGradientLetters(text: string) {
-  const stops = [
-    [255, 77, 85],
-    [244, 114, 182],
-    [192, 132, 252],
-  ];
-  return text.split('').map((char, i, arr) => {
-    const t = arr.length > 1 ? i / (arr.length - 1) : 0;
-    const seg = t * (stops.length - 1);
-    const idx = Math.min(Math.floor(seg), stops.length - 2);
-    const f = seg - idx;
-    const mix = stops[idx].map((v, c) => Math.round(v + (stops[idx + 1][c] - v) * f));
-    return { char, color: `rgb(${mix[0]}, ${mix[1]}, ${mix[2]})` };
-  });
-}
-
-const BRAND_LETTERS = buildGradientLetters('OpenMusic');
 
 const COVER_GRADIENTS = [
   'from-rose-500 to-orange-400',
@@ -326,72 +300,7 @@ function Modal({
   );
 }
 
-function DonationModal({ open, onClose, donations }: { open: boolean; onClose: () => void; donations: DonationEntry[] }) {
-  if (!open) return null;
-  const sortedDonations = [...donations].sort((a, b) => {
-    const dateDiff = String(a.date).localeCompare(String(b.date));
-    if (dateDiff !== 0) return dateDiff;
-    return Number(b.amount || 0) - Number(a.amount || 0);
-  });
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <button type="button" className="absolute inset-0 room-feature-scrim backdrop-blur-md" onClick={onClose} aria-label="关闭赞赏弹窗" />
-      <div className="om-glass-donation scrollbar-hide relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-[28px] border border-pink-300/20 p-6 sm:p-8 animate-fade-in">
-        <div className="flex items-center justify-between mb-2">
-          <div className="flex items-start gap-3">
-            <span className="mt-0.5 inline-flex h-9 w-9 items-center justify-center rounded-full border border-pink-300/25 bg-pink-400/15 text-pink-200">
-              <Heart className="w-4 h-4 fill-current" />
-            </span>
-            <div>
-            <h2 className="text-xl font-bold text-pink-50">支持 OpenMusic</h2>
-            <p className="text-sm text-white/45 mt-1">感谢每一份支持与心意，让 OpenMusic 能继续陪大家听喜欢的歌，走过更多美好的时光 🎵</p>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-full text-pink-100/50 bg-pink-300/10 hover:text-pink-50 hover:bg-pink-300/20" aria-label="关闭">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-6">
-          {[
-            { name: '微信', src: '/donate-wechat.png' },
-            { name: '支付宝', src: '/donate-alipay.png' },
-          ].map((item) => (
-            <div key={item.name} className="rounded-2xl border border-pink-300/15 bg-pink-300/[0.05] p-4 text-center">
-              <img src={item.src} alt={`${item.name}赞赏二维码`} className="mx-auto w-full max-w-[240px] aspect-square object-contain rounded-xl bg-white" />
-              <div className="mt-3 text-sm font-semibold text-pink-100/85">{item.name}</div>
-            </div>
-          ))}
-        </div>
-
-        <p className="mt-3 text-center text-xs text-pink-100/45">请在备注中注明昵称，以便感谢</p>
-
-        <div className="mt-7 border-t border-pink-300/15 pt-5">
-          <div className="flex items-center justify-between">
-            <div className="text-sm font-semibold text-pink-100">捐赠名单</div>
-            <div className="text-xs text-pink-100/35">按捐赠时间排序</div>
-          </div>
-          {donations.length > 0 ? (
-            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {sortedDonations.map((entry, index) => (
-                <div key={entry.id} className="flex items-center justify-between rounded-xl border border-pink-300/10 bg-pink-300/[0.04] px-3 py-2 text-sm">
-                  <span className="flex min-w-0 items-center gap-2 text-pink-50/80 truncate"><span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-pink-300/10 text-[11px] tabular-nums text-pink-200/70">{index + 1}</span>{entry.name}</span>
-                  <span className="text-pink-100/35 ml-3 shrink-0">{entry.date}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-3 text-sm text-pink-100/40">感谢第一位支持者。</p>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export default function Home({ entryReady = true, entranceActive = false, onReady }: { entryReady?: boolean; entranceActive?: boolean; onReady?: () => void }) {
-  const [titleHandoff] = useState(entranceActive);
-  useEffect(() => { onReady?.(); }, [onReady]);
+export default function Home() {
   const sharedMembershipEnabled = useSiteFeaturesStore((state) => state.sharedMembershipEnabled);
   const qqGroupUrl = useSiteFeaturesStore((state) => state.qqGroupUrl);
   const contributionPlatforms = useMemo<MusicAccountPlatform[]>(
@@ -400,13 +309,33 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
   );
   const contributionEnabled = sharedMembershipEnabled && contributionPlatforms.length > 0;
   const navigate = useNavigate();
+  const location = useLocation();
   const nickname = useRoomStore((s) => s.nickname);
   const accountId = useRoomStore((s) => s.nicknameAccountId);
   const setNickname = useRoomStore((s) => s.setNicknameDraft);
   const { leaveRoom } = useSocket();
+  const { favorites, categories, listFavorites } = useFavorites();
+  const [view, setView] = useState<ListeningView>(() => location.state?.workspaceView === 'lobby' ? 'lobby' : 'home');
+  const [keyword, setKeyword] = useState('');
+  const [results, setResults] = useState<Song[]>([]);
+  const [playlistResults, setPlaylistResults] = useState<PlaylistSearchItem[]>([]);
+  const [searchKind, setSearchKind] = useState<'tracks' | 'playlists'>('tracks');
+  const [openedSearchPlaylist, setOpenedSearchPlaylist] = useState<PlaylistSearchItem | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const searchRequest = useRef<AbortController | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [favoriteCategory, setFavoriteCategory] = useState<string | null>(null);
+  const openingPersonalRoom = useRef(false);
+  const history = useMemo(() => readListeningHistory(accountId), [accountId]);
 
   usePageSeo({ path: '/' });
-  const siteSeo = useSiteSeoConfig();
+
+  useEffect(() => {
+    if (accountId) void listFavorites();
+    setFavoriteCategory(null);
+  }, [accountId, listFavorites]);
+  useEffect(() => () => searchRequest.current?.abort(), []);
 
   const initialPrefetchedRooms = useMemo(() => consumePrefetchedRooms(), []);
   const [rooms, setRooms] = useState<RoomSummary[]>(() => initialPrefetchedRooms ?? []);
@@ -419,6 +348,7 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
   const [matchError, setMatchError] = useState('');
 
   const [showCreate, setShowCreate] = useState(false);
+  const [quickCreate, setQuickCreate] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [createRoomName, setCreateRoomName] = useState('');
   const [createPassword, setCreatePassword] = useState('');
@@ -428,8 +358,6 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [contributionOpen, setContributionOpen] = useState(false);
-  const [donationOpen, setDonationOpen] = useState(false);
-  const [donations, setDonations] = useState<DonationEntry[]>([]);
   const [siteAnnouncement, setSiteAnnouncement] = useState<SiteAnnouncement | null>(null);
   const [siteAnnouncementOpen, setSiteAnnouncementOpen] = useState(false);
   const [accountPanelOpen, setAccountPanelOpen] = useState(false);
@@ -448,42 +376,20 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
     return false;
   }, []);
 
-  const openRoomDialog = async (kind: 'create' | 'join') => {
+  const openRoomDialog = async (kind: 'create' | 'join', quick = false) => {
     if (!await requireHomeAccount()) return;
     setError('');
     setModalError('');
-    if (kind === 'create') setShowCreate(true);
-    else setShowJoin(true);
+    if (kind === 'create') {
+      setQuickCreate(quick);
+      setShowCreate(true);
+    } else setShowJoin(true);
     markGuideFeatureUsed(kind === 'create' ? 'home-create' : 'home-join');
   };
 
   const roomsFetchSeq = useRef(0);
   const roomsRef = useRef(rooms);
   roomsRef.current = rooms;
-  const heroCopyRef = useRef<HTMLParagraphElement | null>(null);
-  const handleHeroCopyMove = useCallback((e: React.MouseEvent) => {
-    const el = heroCopyRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty('--hx', `${((e.clientX - rect.left) / rect.width) * 100}%`);
-    el.style.setProperty('--hy', `${((e.clientY - rect.top) / rect.height) * 100}%`);
-  }, []);
-
-  const handleBtnTilt = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-    const el = e.currentTarget;
-    const rect = el.getBoundingClientRect();
-    const px = (e.clientX - rect.left) / rect.width - 0.5;
-    const py = (e.clientY - rect.top) / rect.height - 0.5;
-    el.style.setProperty('--brx', `${(-py * 16).toFixed(2)}deg`);
-    el.style.setProperty('--bry', `${(px * 12).toFixed(2)}deg`);
-  }, []);
-
-  const resetBtnTilt = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-    const el = e.currentTarget;
-    el.style.setProperty('--brx', '0deg');
-    el.style.setProperty('--bry', '0deg');
-  }, []);
-
   const fetchRooms = useCallback(async (silent = false) => {
     const seq = ++roomsFetchSeq.current;
     if (!silent) setRoomsLoading(true);
@@ -575,17 +481,6 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
   }, []);
 
   useEffect(() => {
-    if (!donationOpen) return;
-    let cancelled = false;
-    void fetchDonations().then((nextDonations) => {
-      if (!cancelled) setDonations(nextDonations);
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [donationOpen]);
-
-  useEffect(() => {
     let cancelled = false;
     void fetchSiteAnnouncement().then((announcement) => {
       if (cancelled || !announcement) return;
@@ -606,12 +501,67 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
     setSiteAnnouncementOpen(false);
   }, [siteAnnouncement?.id]);
 
-  const goToRoom = (roomId: string, password?: string) => {
+  const goToRoom = (roomId: string, password?: string, quick = false) => {
     const currentRoom = useRoomStore.getState().room;
     if (currentRoom && currentRoom.id.toUpperCase() !== roomId.toUpperCase()) {
       void leaveRoom();
     }
-    navigate(`/room/${roomId}`, { state: password ? { password } : undefined });
+    navigate({ pathname: `/room/${roomId}`, search: quick ? '?listen=1' : '' }, { state: password ? { password } : undefined });
+  };
+
+  const selectView = (next: ListeningView) => {
+    if (next !== 'search') searchRequest.current?.abort();
+    setView(next);
+  };
+
+  const startListening = async (selection?: Song | Song[]) => {
+    if (openingPersonalRoom.current) return;
+    openingPersonalRoom.current = true;
+    try {
+      if (!await fetchAccountSession()) {
+        window.dispatchEvent(new Event('openmusic:account-auth-required'));
+        return;
+      }
+      const room = await createRoom(undefined, undefined, { personal: true });
+      navigate(`/room/${room.id}`, {
+        state: Array.isArray(selection) ? { initialSongs: selection } : selection ? { initialSong: selection } : undefined,
+      });
+    } catch (reason) {
+      setToast({ message: reason instanceof Error ? reason.message : '独听会话暂不可用，请重试', type: 'error' });
+    } finally {
+      openingPersonalRoom.current = false;
+    }
+  };
+
+  const submitSearch = async (kind = searchKind, playlist?: PlaylistSearchItem) => {
+    const term = keyword.trim();
+    if (!term) return;
+    searchRequest.current?.abort();
+    const controller = new AbortController();
+    searchRequest.current = controller;
+    setView('search');
+    setSearchKind(kind);
+    setOpenedSearchPlaylist(playlist ?? null);
+    setSearchError('');
+    setResults([]);
+    if (!playlist) setPlaylistResults([]);
+    setSearching(true);
+    try {
+      if (playlist) {
+        const result = await importPlaylist(playlist.platform, playlist.id);
+        if (!controller.signal.aborted) setResults(result.songs);
+      } else if (kind === 'playlists') {
+        const result = await searchPlaylists(term, 1, 24);
+        if (!controller.signal.aborted) setPlaylistResults(result.playlists);
+      } else {
+        const songs = await searchAllSongs(term, undefined, { signal: controller.signal });
+        if (!controller.signal.aborted) setResults(songs);
+      }
+    } catch (reason) {
+      if (!controller.signal.aborted) setSearchError(reason instanceof Error ? reason.message : '搜索失败，请重试');
+    } finally {
+      if (!controller.signal.aborted) setSearching(false);
+    }
   };
 
   const handleCreate = async () => {
@@ -633,7 +583,7 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
       setShowCreate(false);
       setCreateRoomName('');
       setCreatePassword('');
-      goToRoom(room.id, pwd || undefined);
+      goToRoom(room.id, pwd || undefined, quickCreate);
     } catch (err) {
       const msg = err instanceof Error ? err.message.trim() : '';
       if (msg.startsWith('你创建房间有点频繁啦') || msg.startsWith('刚刚已经创建过房间啦')) {
@@ -726,33 +676,26 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
     'home-modal-input w-full rounded-2xl px-5 py-3.5 text-white text-[15px] caret-white placeholder:text-white/30 outline-none border border-white/10 bg-[#1a1a1a] focus:border-netease-red/60 transition-[border-color] duration-200';
 
   return (
-    <div data-home-startup={entranceActive || undefined} data-home-quiet={isWeakPlaybackDevice() || undefined} className={`home-page h-full flex flex-col relative overflow-hidden bg-[#050505] text-white font-sans selection:bg-netease-red/30${titleHandoff ? ' home-hero-handoff' : ''}`}>
-      {/* React Bits Aurora 背景（弱设备 / 移动端自动降级） */}
-      <HomeAuroraBackdrop paused={entranceActive} roomCount={rooms.length} />
-
-      {/* 悬浮顶栏 */}
-      <header data-home-reveal className="home-hero-stage home-hero-stage--header relative z-20 pt-6 px-4 sm:px-6 max-w-7xl mx-auto w-full">
-        <div className={`bg-white/[0.03] border border-white/10 backdrop-blur-xl rounded-full px-5 py-3 flex items-center justify-between shadow-2xl ${qqGroupUrl ? 'max-[359px]:flex-wrap max-[359px]:gap-y-2' : ''}`}>
-          <div className="flex items-center gap-3">
-            <BrandMark className="h-10 w-10 drop-shadow-[0_8px_20px_rgba(255,77,85,.18)]" />
-            <span className={`brand-wordmark text-xl font-extrabold tracking-tight select-none ${qqGroupUrl ? 'max-sm:!hidden' : ''}`} aria-label="OpenMusic">
-              {BRAND_LETTERS.map((letter, index) => (
-                <span
-                  key={index}
-                  aria-hidden
-                  className="brand-letter"
-                  style={{
-                    transitionDelay: `${index * 28}ms`,
-                    ['--brand-c' as string]: letter.color,
-                  }}
-                >
-                  {letter.char}
-                </span>
-              ))}
-            </span>
+    <div className="om-product-home om-workspace-shell h-full">
+      <aside className="om-workspace-rail">
+        <button type="button" className="om-workspace-brand" onClick={() => selectView('home')}>
+          <BrandMark className="h-9 w-9 shrink-0" /> OpenMusic
+        </button>
+        <ListeningNavigation view={view} onSelect={selectView} />
+      </aside>
+      <header className="om-product-home-header om-workspace-topbar relative z-30">
+        <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <BrandMark className="om-workspace-mobile-brand h-8 w-8 shrink-0" />
+            <form className="om-workspace-search" role="search" onSubmit={(event) => { event.preventDefault(); void submitSearch(); }}>
+              <Search size={17} aria-hidden="true" />
+              <input ref={searchInput} type="search" value={keyword} onChange={(event) => setKeyword(event.target.value)} aria-label="搜索歌曲或歌手" placeholder="搜歌曲、歌手或歌单" maxLength={100} />
+              <button type="submit">搜索</button>
+            </form>
             <div data-home-primary-actions className="flex items-center gap-1.5 sm:gap-2">
               <AccountAccess
                 allowAutoPrompt={false}
+                showSignupLabel
                 onOpenChange={setAccountPanelOpen}
               />
               <MyRoomsAccess />
@@ -761,32 +704,8 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
 
           <div className={`flex items-center gap-2 sm:gap-2.5 ${qqGroupUrl ? 'max-[359px]:ml-auto' : ''}`}>
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <Tooltip content="支持 OpenMusic">
-                <button type="button" onClick={() => setDonationOpen(true)} className={`hidden sm:inline-flex ${headerPillCls}`} aria-label="支持 OpenMusic">
-                  <Heart className="h-4 w-4 text-pink-300 fill-current" />
-                  <span>赞赏</span>
-                </button>
-              </Tooltip>
-              <Tooltip content="支持 OpenMusic">
-                <button type="button" onClick={() => setDonationOpen(true)} className={`inline-flex sm:hidden ${headerIconCls}`} aria-label="支持 OpenMusic">
-                  <Heart className="h-5 w-5 text-pink-300 fill-current" />
-                </button>
-              </Tooltip>
-              {contributionEnabled && (
-                <>
-                  <Tooltip content="把会员能力分享给大家">
-                    <button type="button" onClick={() => setContributionOpen(true)} className={`sm:hidden ${headerIconCls}`} aria-label="共享会员">
-                      <HeartHandshake className="h-4 w-4 text-rose-200" />
-                    </button>
-                  </Tooltip>
-                  <Tooltip content="把会员能力分享给大家">
-                    <button type="button" onClick={() => setContributionOpen(true)} className={`hidden sm:inline-flex ${headerPillCls}`} aria-label="共享会员">
-                      <HeartHandshake className="h-4 w-4 text-rose-200" />
-                      <span>共享会员</span>
-                    </button>
-                  </Tooltip>
-                </>
-              )}
+              <ProductActions onInvite={() => selectView('together')} />
+              <div className="home-header-aux hidden items-center gap-1.5 md:flex">
               <Tooltip content="下载客户端">
                 <button type="button" onClick={() => setDownloadModalOpen(true)} className={`inline-flex ${headerIconCls}`} aria-label="下载客户端">
                   <Download className="home-header-icon__download h-5 w-5" />
@@ -808,205 +727,130 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
                   </a>
                 </Tooltip>
               )}
-              <Tooltip content="Gitee 仓库">
-                <a
-                  href="https://gitee.com/w3126197382/openmusic"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`hidden sm:inline-flex ${headerIconCls}`}
-                  aria-label="Gitee"
-                >
-                  <GiteeIcon className="home-header-icon__gitee w-5 h-5" />
-                </a>
-              </Tooltip>
-              <Tooltip content="GitHub · 欢迎 Star">
-                <a
-                  href="https://github.com/qq01-hub/openmusic"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`hidden sm:inline-flex ${headerIconCls}`}
-                  aria-label="GitHub"
-                >
-                  <Github className="w-5 h-5" />
-                </a>
-              </Tooltip>
+              </div>
+              {contributionEnabled && (
+                <button type="button" onClick={() => setContributionOpen(true)} className="om-product-membership">
+                  <HeartHandshake size={17} aria-hidden="true" />
+                  共享会员
+                </button>
+              )}
             </div>
           </div>
         </div>
       </header>
 
-      {/* 滚动内容区 */}
-      <main className="relative z-10 flex-1 overflow-y-auto pb-20 custom-scrollbar">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-12 sm:pt-16">
-          
-          {/* 精简居中版 Hero Section */}
-          <section className="mb-16 flex flex-col items-center text-center max-w-3xl mx-auto">
-            {/* 状态徽章 */}
-            <div data-home-reveal className="home-hero-stage home-hero-stage--badge mb-6 inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/[0.04] border border-white/10 backdrop-blur-md text-xs sm:text-[13px] font-medium">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 animate-ping" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-              </span>
-              <ShinyText
-                text="多人实时同步 · 边听边聊"
-                speed={5.8}
-                color="rgba(255,255,255,0.58)"
-                shineColor="rgba(255,255,255,0.95)"
-              />
+      <main className="om-workspace-main custom-scrollbar">
+        {view === 'home' ? (
+          <ListeningOverview
+            queue={[]} favorites={favorites} recent={history}
+            onStart={() => { selectView('discover'); searchInput.current?.focus(); }}
+            onPlay={(song) => void startListening(song)}
+            onFavorites={() => selectView('favorite')}
+            onRecent={() => selectView('recent')}
+            onQuick={() => selectView('together')}
+            onLobby={() => selectView('lobby')}
+          />
+        ) : view === 'discover' ? (
+          <Suspense fallback={<MusicLoading label="正在加载发现" inline />}>
+            <ListeningDiscovery onPlay={(song) => void startListening(song)} />
+          </Suspense>
+        ) : view === 'together' ? (
+          <>
+            <div className="om-workspace-heading"><h1>一起听</h1></div>
+            <TogetherActions onQuick={() => void openRoomDialog('create', true)} onLobby={() => selectView('lobby')} />
+          </>
+        ) : view === 'search' ? (
+          <>
+            <div className="om-workspace-heading"><h1>搜索结果</h1></div>
+            <div className="om-workspace-filters" aria-label="搜索类型">
+              <button type="button" aria-pressed={searchKind === 'tracks'} onClick={() => void submitSearch('tracks')}>歌曲</button>
+              <button type="button" aria-pressed={searchKind === 'playlists'} onClick={() => void submitSearch('playlists')}>歌单</button>
             </div>
-
-            <h1
-              data-home-hero-title
-              className="home-hero-stage home-hero-stage--title relative text-4xl sm:text-5xl lg:text-[68px] font-black tracking-tight leading-[1.1] mb-5"
-            >
-              <span data-home-hero-line className="inline-block">
-                <BlurText
-                  text={siteSeo.heroHeadline}
-                  delay={40}
-                  startDelay={60}
-                  charClassName="hero-char"
-                />
-              </span>
-              {' '}
-              <br className="sm:hidden" />
-              <span className="relative inline-block sm:ml-4 align-baseline home-hero-gradient-enter">
-                <span
-                  aria-hidden
-                  className="home-gradient-glow pointer-events-none absolute inset-0 select-none blur-2xl"
-                >
-                  <GradientText
-                    className="text-4xl sm:text-5xl lg:text-[68px] font-black tracking-tight leading-[1.1]"
-                    colors={['#ff4d55', '#fb7185', '#e17ce8', '#fb7185', '#ff4d55']}
-                    animationSpeed={8}
-                    direction="diagonal"
-                  >
-                    {siteSeo.heroSubline}
-                  </GradientText>
-                </span>
-                <GradientText
-                  className="relative text-4xl sm:text-5xl lg:text-[68px] font-black tracking-tight leading-[1.1]"
-                  colors={['#ff4d55', '#fb7185', '#e17ce8', '#fb7185', '#ff4d55']}
-                  animationSpeed={8}
-                  direction="diagonal"
-                >
-                  <span data-home-hero-line>{siteSeo.heroSubline}</span>
-                </GradientText>
-              </span>
-            </h1>
-
-            <p
-              data-home-reveal
-              ref={heroCopyRef}
-              onMouseMove={handleHeroCopyMove}
-              className="home-hero-stage home-hero-stage--copy hero-copy text-[15px] sm:text-lg mb-10 max-w-xl leading-relaxed"
-            >
-              打破距离的限制，创造属于你们的
-              <br />
-              <span className="font-semibold">专属音乐时刻</span>
-            </p>
-
-            {/* 居中控制台 — Spotlight + BorderGlow（与房间卡片同款跟手高亮） */}
-            <div data-home-reveal className="home-hero-stage home-hero-stage--bar w-full">
-              <BorderGlow
-                className="w-full rounded-[28px] sm:rounded-full"
-                color="#ff4d55"
-                colorSecondary="#c084fc"
-                duration={7}
-                bloom={0.55}
-                edgeProximity
-                edgeZone={48}
-              >
-                <SpotlightCard
-                  className="w-full rounded-[28px] sm:rounded-full border-0 bg-white/[0.03] p-2.5 shadow-2xl backdrop-blur-xl"
-                  spotlightColor="rgba(255, 77, 85, 0.22)"
-                >
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <div className="relative flex-1 group" data-guide="home-nickname">
-                      <div className="absolute inset-y-0 left-5 flex items-center pointer-events-none">
-                        <Users className="w-5 h-5 text-white/40 transition-all duration-300 group-focus-within:text-netease-red group-focus-within:scale-110" />
-                      </div>
-                      <input
-                        type="text"
-                        value={nickname}
-                        onChange={(e) => {
-                          setNickname(e.target.value);
-                          setError('');
-                          if (e.target.value.trim()) markGuideFeatureUsed('home-nickname');
-                        }}
-                        placeholder="给自己起个昵称..."
-                        maxLength={20}
-                        onBlur={() => {
-                          void persistAccountNickname().catch((reason) => {
-                            setToast({ message: reason instanceof Error ? reason.message : '昵称保存失败，请稍后重试', type: 'error' });
-                          });
-                        }}
-                        className="w-full h-12 sm:h-14 bg-transparent pl-14 pr-6 text-white caret-netease-red placeholder:text-white/30 outline-none rounded-full text-[15px] transition-colors focus:bg-white/[0.04]"
-                      />
-                    </div>
-                    <div className="flex flex-wrap sm:flex-nowrap gap-2.5">
-                      <Magnet className="order-2 flex flex-1 sm:flex-none" strength={0.28} maxOffset={8}>
-                        <div data-guide="home-match" className="flex w-full">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              markGuideFeatureUsed('home-match');
-                              void handleRandomMatch();
-                            }}
-                            disabled={matchLoading}
-                            onMouseMove={handleBtnTilt}
-                            onMouseLeave={resetBtnTilt}
-                            className="btn-shine btn-tilt group/match h-12 sm:h-14 w-full px-5 sm:px-7 rounded-full bg-white/10 hover:bg-white/18 border border-white/10 hover:border-white/25 text-white font-semibold shadow-lg shadow-black/20 whitespace-nowrap disabled:cursor-wait disabled:opacity-70"
-                          >
-                            <span className="btn-tilt-face flex h-full w-full items-center justify-center gap-2">
-                              {matchLoading ? (
-                                <Loader2 className="w-5 h-5 animate-spin" />
-                              ) : null}
-                              匹配
-                              {!matchLoading && (
-                                <Shuffle className="h-4 w-0 ml-0 opacity-0 -translate-x-1 transition-all duration-300 ease-out group-hover/match:w-4 group-hover/match:ml-1.5 group-hover/match:opacity-100 group-hover/match:translate-x-0 group-focus-visible/match:w-4 group-focus-visible/match:ml-1.5 group-focus-visible/match:opacity-100 group-focus-visible/match:translate-x-0 group-active/match:w-4 group-active/match:ml-1.5 group-active/match:opacity-100 group-active/match:translate-x-0" />
-                              )}
-                            </span>
-                          </button>
-                        </div>
-                      </Magnet>
-                      <Magnet className="order-1 flex flex-1 sm:flex-none" strength={0.28} maxOffset={8}>
-                        <div data-guide="home-create" className="flex w-full">
-                          <button
-                            type="button"
-                            onClick={() => void openRoomDialog('create')}
-                            onMouseMove={handleBtnTilt}
-                            onMouseLeave={resetBtnTilt}
-                            className="btn-shine btn-tilt group/create h-12 sm:h-14 w-full px-6 sm:px-8 rounded-full bg-netease-red hover:bg-netease-red/90 text-white font-semibold shadow-lg shadow-netease-red/25 hover:shadow-xl hover:shadow-netease-red/45 whitespace-nowrap"
-                          >
-                            <span className="btn-tilt-face flex h-full w-full items-center justify-center gap-2">
-                              <Plus className="w-5 h-5 transition-transform duration-300 ease-out group-hover/create:rotate-90" />
-                              创建房间
-                            </span>
-                          </button>
-                        </div>
-                      </Magnet>
-                      <Magnet className="order-3 flex flex-1 sm:flex-none" strength={0.28} maxOffset={8}>
-                        <div data-guide="home-join" className="flex w-full">
-                          <button
-                            type="button"
-                            onClick={() => void openRoomDialog('join')}
-                            onMouseMove={handleBtnTilt}
-                            onMouseLeave={resetBtnTilt}
-                            className="btn-shine btn-tilt group/join h-12 sm:h-14 w-full px-6 sm:px-8 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 hover:border-white/25 text-white font-medium whitespace-nowrap"
-                          >
-                            <span className="btn-tilt-face flex h-full w-full items-center justify-center">
-                              加入
-                              <ArrowRight className="h-4 w-0 ml-0 opacity-0 -translate-x-1 group-hover/join:w-4 group-hover/join:ml-1.5 group-hover/join:opacity-100 group-hover/join:translate-x-0 transition-all duration-300 ease-out" />
-                            </span>
-                          </button>
-                        </div>
-                      </Magnet>
-                    </div>
-                  </div>
-                </SpotlightCard>
-              </BorderGlow>
+            <section className="om-workspace-panel">
+              {openedSearchPlaylist && (
+                <div className="om-workspace-panel-heading"><h2>{openedSearchPlaylist.name}</h2><button type="button" onClick={() => void submitSearch('playlists')}>返回结果</button></div>
+              )}
+              {searching ? <p className="om-workspace-placeholder" role="status">搜索中…</p>
+                : searchError ? <p className="om-workspace-placeholder" role="alert">{searchError}</p>
+                : searchKind === 'playlists' && !openedSearchPlaylist ? (
+                  playlistResults.length ? playlistResults.map((playlist) => (
+                    <button key={`${playlist.platform}:${playlist.id}`} className="om-workspace-action" type="button" onClick={() => void submitSearch('playlists', playlist)}>
+                      <ListMusic size={16} aria-hidden="true" /><span><strong>{playlist.name}</strong><small>{playlist.creatorName}</small></span>
+                    </button>
+                  )) : <p className="om-workspace-placeholder">没有找到歌单，试试其他关键词</p>
+                )
+                : <ListeningTrackRows songs={results} empty="没有找到歌曲，试试其他关键词" onPlay={(song) => void startListening(song)} />}
+            </section>
+          </>
+        ) : view === 'favorite' ? (
+          <>
+            <div className="om-workspace-heading"><h1>我的收藏</h1></div>
+            <div className="om-workspace-filters" aria-label="收藏分类">
+              <button type="button" aria-pressed={favoriteCategory === null} onClick={() => setFavoriteCategory(null)}>全部</button>
+              <button type="button" aria-pressed={favoriteCategory === ''} onClick={() => setFavoriteCategory('')}>未分类</button>
+              {categories.map((category) => <button key={category} type="button" aria-pressed={favoriteCategory === category} onClick={() => setFavoriteCategory(category)}>{category}</button>)}
             </div>
-
+            <section className="om-workspace-panel">
+              <ListeningTrackRows songs={favoriteCategory === null ? favorites : favorites.filter((song) => (song.category || '') === favoriteCategory)} empty={accountId ? '此分类目前没有歌曲' : '登录后可查看收藏与分类'} onPlay={(song) => void startListening(song)} />
+            </section>
+          </>
+        ) : view === 'playlists' ? (
+          <Suspense fallback={<MusicLoading label="正在加载歌单" inline />}>
+            <ListeningPlaylists
+              key={accountId || 'signed-out'} accountId={accountId} favorites={favorites}
+              onLogin={() => window.dispatchEvent(new Event('openmusic:account-auth-required'))}
+              onPlay={(song) => { void startListening(song); }}
+              onPlayAll={(songs) => { void startListening(songs); }}
+            />
+          </Suspense>
+        ) : view === 'recent' ? (
+          <>
+            <div className="om-workspace-heading"><h1>播放历史</h1></div>
+            <section className="om-workspace-panel"><ListeningTrackRows songs={history} empty="还没有播放记录" onPlay={(song) => void startListening(song)} /></section>
+          </>
+        ) : (
+          <div>
+            <section className="mb-7 sm:mb-9">
+              <div className="om-workspace-heading"><h1>房间大厅</h1>
+                <button type="button" data-guide="home-create" onClick={() => void openRoomDialog('create')} className="om-workspace-primary">
+                  <Plus className="h-4 w-4" aria-hidden="true" /> 创建房间
+                </button>
+              </div>
+              <div className="om-product-home-toolbar mt-3 flex flex-wrap items-center gap-2">
+                <label data-guide="home-nickname" className="min-w-0 flex-1">
+                  <span className="sr-only">我的昵称</span>
+                  <input
+                    type="text"
+                    value={nickname}
+                    maxLength={20}
+                    placeholder="我的昵称"
+                    className="om-product-home-surface h-10 w-full rounded-xl border px-3 text-sm"
+                    onChange={(event) => {
+                      setNickname(event.target.value);
+                      setError('');
+                      if (event.target.value.trim()) markGuideFeatureUsed('home-nickname');
+                    }}
+                    onBlur={() => {
+                      void persistAccountNickname().catch((reason) => {
+                        setToast({ message: reason instanceof Error ? reason.message : '昵称保存失败，请稍后重试', type: 'error' });
+                      });
+                    }}
+                  />
+                </label>
+                <button data-guide="home-join" type="button" onClick={() => void openRoomDialog('join')} className="om-product-home-surface inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-medium">
+                  <LogIn size={15} aria-hidden="true" /> 加入房间
+                </button>
+                <button
+                  data-guide="home-match"
+                  type="button"
+                  disabled={matchLoading}
+                  onClick={() => { markGuideFeatureUsed('home-match'); void handleRandomMatch(); }}
+                  className="om-product-home-surface inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-medium disabled:opacity-60"
+                >
+                  {matchLoading ? <Loader2 size={15} className="animate-spin" /> : <Shuffle size={15} aria-hidden="true" />}
+                  随机匹配
+                </button>
+              </div>
             {error && rooms.length > 0 && (
               <div className="mt-4 flex items-center gap-2 px-5 py-3 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 text-sm animate-fade-in">
                 <Activity className="w-4 h-4 shrink-0" />
@@ -1047,11 +891,14 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
           </section>
 
           {/* 房间列表区（突出显示，变宽） */}
-          <div className="flex items-center justify-between mb-8 border-b border-white/5 pb-5">
-            <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight flex items-center gap-3">
-              大厅
+          <button type="button" onClick={() => setDownloadModalOpen(true)} className="mb-2 inline-flex min-h-10 items-center gap-1.5 text-xs font-medium md:hidden">
+            <Download size={15} aria-hidden="true" /> 下载客户端
+          </button>
+          <div id="room-lobby" className="flex items-center justify-between gap-2 mb-4 pb-2">
+            <h2 className="om-product-home-section-title text-2xl sm:text-3xl font-bold tracking-tight flex items-center gap-3">
+              在线房间
               {rooms.length > 0 && (
-                <span className="text-sm font-medium bg-white/10 text-white/80 px-3 py-1 rounded-full align-middle">
+                <span className="om-product-home-section-body text-xs font-medium px-2 py-1 rounded-full align-middle">
                   {rooms.length} 个房间
                 </span>
               )}
@@ -1060,7 +907,8 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
               type="button"
               onClick={() => void fetchRooms()}
               disabled={roomsLoading}
-              className="group flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium text-white/60 hover:text-white bg-white/5 hover:bg-white/10 border border-white/5 transition-all disabled:opacity-50"
+              aria-label="刷新房间列表"
+              className="om-product-home-surface group flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border transition-all disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 group-hover:rotate-180 transition-transform duration-500 ${roomsLoading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">刷新列表</span>
@@ -1076,8 +924,8 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
               <div className="w-24 h-24 rounded-full bg-red-500/10 flex items-center justify-center mb-6">
                 <Activity className="w-10 h-10 text-red-400/80" />
               </div>
-              <h3 className="text-2xl font-bold text-white mb-3">房间加载失败</h3>
-              <p className="text-white/45 mb-8 max-w-sm">网络不稳定或服务暂时无响应。稍后重试即可，不影响你创建或加入房间。</p>
+              <h3 className="om-product-home-section-title text-xl font-bold mb-3">房间加载失败</h3>
+              <p className="om-product-home-section-body mb-8 max-w-sm">网络不稳定或服务暂时无响应。稍后重试即可，不影响你创建或加入房间。</p>
               <button
                 type="button"
                 onClick={() => void fetchRooms()}
@@ -1089,12 +937,12 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
               </button>
             </div>
           ) : rooms.length === 0 ? (
-            <div data-guide="home-lobby" className="flex flex-col items-center justify-center py-24 px-4 text-center bg-white/[0.01] border border-white/5 rounded-[32px]">
-              <div className="w-24 h-24 rounded-full bg-white/5 flex items-center justify-center mb-6 shadow-inner">
-                <Search className="w-10 h-10 text-white/20" />
+            <div data-guide="home-lobby" className="flex flex-col items-center justify-center py-24 px-4 text-center om-product-home-surface border rounded-2xl">
+              <div className="om-product-empty-icon">
+                <Headphones className="w-7 h-7" aria-hidden="true" />
               </div>
-              <h3 className="text-2xl font-bold text-white mb-3">当前没有房间</h3>
-              <p className="text-white/40 mb-8 max-w-sm">一切都很安静。不如由你来开启第一首歌，邀请朋友们一起来听吧。</p>
+              <h3 className="om-product-home-section-title text-xl font-bold mb-3">当前没有房间</h3>
+              <p className="om-product-home-section-body mb-8 max-w-sm">一切都很安静。不如由你来开启第一首歌，邀请朋友们一起来听吧。</p>
               <button
                 type="button"
                 onClick={() => void openRoomDialog('create')}
@@ -1110,7 +958,7 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
                 <section>
                   <div className="flex items-center gap-2 mb-6">
                     <History className="w-5 h-5 text-sky-400" />
-                    <h3 className="text-lg font-bold text-white">最近去过</h3>
+                    <h3 className="om-product-home-section-title text-lg font-bold">最近去过</h3>
                   </div>
                   {/* 这里改成了更宽的网格，最大 3 列，从而让卡片变宽 */}
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 sm:gap-6">
@@ -1131,7 +979,7 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
                   {recentRooms.length > 0 && (
                     <div className="flex items-center gap-2 mb-6 mt-4">
                       <Search className="w-5 h-5 text-white/50" />
-                      <h3 className="text-lg font-bold text-white/80">探索更多</h3>
+                      <h3 className="om-product-home-section-title text-lg font-bold">探索更多</h3>
                     </div>
                   )}
                   {/* 同样最大 3 列，保证宽度充足 */}
@@ -1161,12 +1009,23 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
               )}
             </div>
           )}
-        </div>
+          </div>
+        )}
       </main>
+      <footer className="om-workspace-dock" aria-label="播放器">
+        <div className="om-dock-track"><span><Disc3 size={22} aria-hidden="true" /></span><span><strong>暂无播放</strong><small>自己听</small></span></div>
+        <div className="om-dock-controls">
+          <button type="button" disabled aria-label="上一首"><SkipBack size={17} aria-hidden="true" /></button>
+          <button type="button" className="om-dock-play" aria-label="打开独听播放器" onClick={() => void startListening()}><Play size={18} aria-hidden="true" /></button>
+          <button type="button" disabled aria-label="下一首"><SkipForward size={17} aria-hidden="true" /></button>
+        </div>
+        <button type="button" className="om-dock-queue" onClick={() => void startListening()} aria-label="打开播放队列"><ListOrdered size={19} aria-hidden="true" /></button>
+        <ListeningNavigation view={view} onSelect={selectView} mobile />
+      </footer>
 
       {/* 弹窗: 创建房间 */}
       {showCreate && (
-        <Modal title="创建新房间" onClose={() => { setShowCreate(false); setCreateRoomName(''); setCreatePassword(''); setModalError(''); }}>
+        <Modal title={quickCreate ? '发起一起听' : '创建新房间'} onClose={() => { setShowCreate(false); setCreateRoomName(''); setCreatePassword(''); setModalError(''); }}>
           <form
             className="space-y-5"
             autoComplete="off"
@@ -1308,9 +1167,8 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
           <MusicContributionModal open onClose={() => setContributionOpen(false)} defaultProvider={nickname} enabledPlatforms={contributionPlatforms} />
         </Suspense>
       )}
-      <DonationModal open={donationOpen} onClose={() => setDonationOpen(false)} donations={donations} />
 
-      {entryReady && siteAnnouncementOpen && (
+      {siteAnnouncementOpen && (
         <Suspense fallback={null}>
           <SiteAnnouncementPopup
             open
@@ -1329,11 +1187,9 @@ export default function Home({ entryReady = true, entranceActive = false, onRead
         />
       )}
 
-      {entryReady && (
-        <Suspense fallback={null}>
-          <UserGuideTour scope="home" paused={siteAnnouncementOpen || accountPanelOpen || showCreate || showJoin} delayMs={1000} />
-        </Suspense>
-      )}
+      <Suspense fallback={null}>
+        <UserGuideTour scope="home" paused={siteAnnouncementOpen || accountPanelOpen || contributionOpen || showCreate || showJoin} delayMs={1000} />
+      </Suspense>
     </div>
   );
 }

@@ -1,32 +1,11 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import AppUpdateGate from './components/AppUpdateGate';
 import AppErrorBoundary from './components/AppErrorBoundary';
 import NotFoundPage from './components/NotFoundPage';
 import { rememberAdminEntryPath } from './lib/adminEntryShortcut';
 import { lazyWithRetry } from './lib/lazyWithRetry';
-import StartupSplash from './components/StartupSplash';
-
-const STARTUP_SEEN_KEY = 'openmusic:startup-splash-seen-day';
-
-function currentChinaDate() {
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-}
-
-function hasSeenStartupToday() {
-  try { return localStorage.getItem(STARTUP_SEEN_KEY) === currentChinaDate(); }
-  catch { return false; }
-}
-
-function markStartupSeenToday() {
-  try { localStorage.setItem(STARTUP_SEEN_KEY, currentChinaDate()); }
-  catch { /* 当前页面仍然正常展示 */ }
-}
+import { useProductThemeStore } from './stores/productThemeStore';
 import MusicLoading from './components/MusicLoading';
 import { prefetchRooms } from './api/meting';
 const AccountGate = lazyWithRetry(() => import('./components/AccountGate'), 'AccountGate');
@@ -159,27 +138,8 @@ function AdminGate() {
 
 export default function App() {
   const location = useLocation();
+  const productTheme = useProductThemeStore((state) => state.theme);
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
-  const [startupEntered, setStartupEntered] = useState(() => location.pathname !== '/' || hasSeenStartupToday());
-  const [startupSettled, setStartupSettled] = useState(false);
-  const [homeReady, setHomeReady] = useState(false);
-  const handleHomeReady = useCallback(() => setHomeReady(true), []);
-  const handleStartupEnter = useCallback(() => {
-    markStartupSeenToday();
-    setStartupEntered(true);
-  }, []);
-  const showStartup = !startupEntered && location.pathname === '/' && setupRequired !== true;
-
-  useEffect(() => {
-    if (location.pathname !== '/' || setupRequired === true) setStartupEntered(true);
-  }, [location.pathname, setupRequired]);
-
-  useEffect(() => {
-    if (!startupEntered) return;
-    // Keep automatic overlays from covering the title handoff.
-    const timer = window.setTimeout(() => setStartupSettled(true), 900);
-    return () => window.clearTimeout(timer);
-  }, [startupEntered]);
 
   useEffect(() => {
     let cancelled = false;
@@ -195,25 +155,22 @@ export default function App() {
   }, []);
 
   return (
-    <>
-      {showStartup && <StartupSplash ready={homeReady} onEnter={handleStartupEnter} />}
-      <div className="h-full">
-        {setupRequired === false && startupSettled && <AppUpdateGate />}
-        <AppErrorBoundary key={location.pathname} onError={handleStartupEnter}>
-          <Suspense fallback={<RouteFallback />}>
-            {setupRequired === null ? <RouteFallback /> : setupRequired ? (
-              <Setup />
-            ) : (
-              <Routes>
-                <Route path="/" element={<AccountGate allowPreview onReady={handleHomeReady}><Home entryReady={startupSettled} entranceActive={showStartup} onReady={handleHomeReady} /></AccountGate>} />
-                <Route path="/room/:roomId" element={<AccountGate><Room /></AccountGate>} />
-                <Route path="/tv/:roomId" element={<AccountGate><TvDisplay /></AccountGate>} />
-                <Route path="*" element={<AdminGate />} />
-              </Routes>
-            )}
-          </Suspense>
-        </AppErrorBoundary>
-      </div>
-    </>
+    <div className="h-full" data-product-theme={productTheme}>
+      {setupRequired === false && <AppUpdateGate />}
+      <AppErrorBoundary key={location.pathname}>
+        <Suspense fallback={<RouteFallback />}>
+          {setupRequired === null ? <RouteFallback /> : setupRequired ? (
+            <Setup />
+          ) : (
+            <Routes>
+              <Route path="/" element={<AccountGate allowPreview><Home /></AccountGate>} />
+              <Route path="/room/:roomId" element={<AccountGate><Room /></AccountGate>} />
+              <Route path="/tv/:roomId" element={<AccountGate><TvDisplay /></AccountGate>} />
+              <Route path="*" element={<AdminGate />} />
+            </Routes>
+          )}
+        </Suspense>
+      </AppErrorBoundary>
+    </div>
   );
 }

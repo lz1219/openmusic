@@ -41,6 +41,7 @@ interface Props {
 export default memo(function PlayerPage({ onClose }: Props) {
 
   const { roomId } = useParams();
+  const personalRoom = useRoomStore((state) => state.room?.personal === true);
   const [tvCopied, setTvCopied] = useState(false);
 
   const {
@@ -225,7 +226,7 @@ export default memo(function PlayerPage({ onClose }: Props) {
           </div>
         )}
 
-        <Tooltip side="bottom" content={tvCopied ? '已复制 TV 链接' : 'TV 歌词'}>
+        {!personalRoom && <Tooltip side="bottom" content={tvCopied ? '已复制 TV 链接' : 'TV 歌词'}>
           <button
             type="button"
             onClick={handleCopyTvLink}
@@ -234,7 +235,7 @@ export default memo(function PlayerPage({ onClose }: Props) {
           >
             {tvCopied ? <Check className="h-5 w-5 text-green-400" /> : <Tv className="h-5 w-5" />}
           </button>
-        </Tooltip>
+        </Tooltip>}
 
       </header>
 

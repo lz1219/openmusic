@@ -295,7 +295,7 @@ export function getUserPlaybackQuality(source: MusicSource): string | undefined 
   const room = useRoomStore.getState().room;
   let quality = resolveEffectiveAudioQuality(room?.audioQuality);
   const immersive = useImmersiveModeStore.getState();
-  if (immersive.qualityCapActive || immersive.enabled) {
+  if (immersive.qualityCapActive) {
     quality = applyImmersivePlaybackQualityCap(quality);
   }
   if (isWeakPlaybackDevice()) {

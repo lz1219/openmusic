@@ -1,0 +1,96 @@
+name: openmusic
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "8m"
+    max-file: "2"
+
+services:
+  openmusic:
+    image: ${OPENMUSIC_IMAGE:?configure OPENMUSIC_IMAGE}
+    user: "1000:1000"
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${OPENMUSIC_BIND_ADDRESS:-0.0.0.0}:${OPENMUSIC_PORT:-4000}:4000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=256"
+      PORT: 4000
+      DOCKER_REDIS_URL: ${REDIS_URL:?configure REDIS_URL}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?configure REDIS_PASSWORD}
+      DOCKER_METING_URL: http://meting-api:3000
+      ROOM_CREDENTIAL_ENCRYPTION_KEY: ${ROOM_CREDENTIAL_ENCRYPTION_KEY:?configure encryption key}
+      SETUP_TOKEN: ${SETUP_TOKEN:?configure setup token}
+      ALLOW_INSECURE_COOKIES: ${ALLOW_INSECURE_COOKIES:-1}
+    volumes:
+      - type: bind
+        source: ./data/.env
+        target: /app/server/.env
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/runtimeConfig.json
+        target: /app/server/runtimeConfig.json
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/adminConfig.json
+        target: /app/server/adminConfig.json
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data/setup.lock
+        target: /app/server/setup.lock
+        bind:
+          create_host_path: false
+      - ./data/downloads:/app/server/downloads
+    depends_on:
+      meting:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:4000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 448m
+    cpus: 0.8
+    logging: *logging
+
+  meting:
+    image: ${METING_IMAGE:?configure METING_IMAGE}
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${METING_BIND_ADDRESS:-0.0.0.0}:${METING_PORT:-3000}:3000"
+    networks:
+      default:
+        aliases:
+          - meting-api
+    environment:
+      NODE_OPTIONS: "--max-old-space-size=192"
+      ADMIN_PATH: ${METING_ADMIN_PATH:?configure Meting admin path}
+      ADMIN_USERNAME: ${METING_ADMIN_USERNAME:?configure Meting username}
+      ADMIN_PASSWORD: ${METING_ADMIN_PASSWORD:?configure Meting password}
+    volumes:
+      - ./data/meting:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    mem_limit: 320m
+    cpus: 0.5
+    logging: *logging

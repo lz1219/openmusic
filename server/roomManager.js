@@ -700,6 +700,11 @@ export async function verifyRoomPassword(roomId, password, options = {}) {
   if (!room) return { ok: false, error: "房间不存在" };
 
   const clientId = sanitizeCreatorId(options.clientId);
+  if (room.personal) {
+    return !options.readOnly && options.accountId && options.accountId === room.ownerAccountId && clientId === room.creatorId
+      ? { ok: true }
+      : { ok: false, error: "房间不存在" };
+  }
   const deviceId = sanitizeCreatorId(options.deviceId);
   // TV/只读进房会发临时 clientId，绝不能用设备绑定把永久房主改写给该临时身份。
   if (canRecoverCreatorByDevice(room, clientId, deviceId, Boolean(options.readOnly))) {
@@ -868,6 +873,7 @@ export function snapshotRoomForStorage(room) {
     creatorId: room.creatorId ?? null,
     // 持久账户归属；必须与 creatorId 对齐，ownerId 仅表示运行时播放主控。
     ownerAccountId: room.ownerAccountId ?? null,
+    personal: room.personal === true,
     creatorDeviceId: room.creatorDeviceId ?? null,
     creatorIp: room.creatorIp || null,
     ownerLastJoinedAtByUserId: Object.fromEntries(room.ownerLastJoinedAtByUserId || []),
@@ -997,6 +1003,7 @@ function restoreRoomFromStorage(data) {
   room.ownerAccountId = typeof data.ownerAccountId === 'string' && data.ownerAccountId.trim()
     ? data.ownerAccountId.trim().slice(0, 128)
     : null;
+  room.personal = data.personal === true;
   room.creatorDeviceId = sanitizeCreatorId(data.creatorDeviceId) || null;
   room.creatorIp = String(data.creatorIp || "").trim().slice(0, 64) || null;
   room.ownerLastJoinedAtByUserId = new Map(
@@ -1197,7 +1204,7 @@ export async function initRooms() {
   // 房间快照是账户归属的权威数据；启动时补齐丢失的账户索引。
   await Promise.all(
     [...rooms.values()]
-      .filter((room) => room.ownerAccountId)
+      .filter((room) => room.ownerAccountId && !room.personal)
       .map((room) => addRoomToAccountIndex(room.ownerAccountId, room.id)),
   );
 
@@ -1383,6 +1390,7 @@ function createEmptyRoom(roomId, name, passwordHash = null) {
     mutedUserIds: new Set(),
     creatorId: null,
     ownerAccountId: null,
+    personal: false,
     creatorDeviceId: null,
     creatorIp: null,
     ownerLastJoinedAtByUserId: new Map(),
@@ -2300,7 +2308,7 @@ function normalizeSongDurationMs(value) {
   return Math.round(duration < 10_000 ? duration * 1000 : duration);
 }
 
-export async function createRoom({ name, password, creatorId, creatorDeviceId, creatorIp, ownerAccountId } = {}) {
+export async function createRoom({ name, password, creatorId, creatorDeviceId, creatorIp, ownerAccountId, personal = false, quickSource } = {}) {
   const pwd = validateRoomPassword(password);
   if (!pwd.ok) return { error: pwd.error };
 
@@ -2315,6 +2323,7 @@ export async function createRoom({ name, password, creatorId, creatorDeviceId, c
   }
   const passwordHash = trimmed ? await hashPassword(trimmed) : null;
   const room = createEmptyRoom(roomId, name, passwordHash);
+  room.personal = personal === true;
   room.passwordEncrypted = trimmed ? encryptRoomPassword(roomId, trimmed) : null;
   const reservedCreator = sanitizeCreatorId(creatorId);
   if (reservedCreator) {
@@ -2326,6 +2335,7 @@ export async function createRoom({ name, password, creatorId, creatorDeviceId, c
   }
   const ip = String(creatorIp || "").trim().slice(0, 64);
   if (ip) room.creatorIp = ip;
+  if (quickSource) initializeQuickListen(room, quickSource);
   rooms.set(roomId, room);
   persistRoom(room);
   invalidateRoomsListCache();
@@ -2335,12 +2345,19 @@ export async function createRoom({ name, password, creatorId, creatorDeviceId, c
 }
 
 function roomOwnedBy({ room, creatorId, creatorDeviceId }) {
+  if (room.personal) return false;
   const uid = sanitizeCreatorId(creatorId);
   const did = sanitizeCreatorId(creatorDeviceId);
   if (!uid && !did) return false;
   const matchUser = uid && room.creatorId === uid;
   const matchDid = did && room.creatorDeviceId === did;
   return Boolean(matchUser || matchDid);
+}
+
+export function getPersonalRoomForAccount(accountId) {
+  if (!accountId) return null;
+  const room = Array.from(rooms.values()).find((item) => item.personal && item.ownerAccountId === accountId);
+  return room ? serializeRoom(room) : null;
 }
 
 /**
@@ -2419,6 +2436,31 @@ export async function reuseIdleOwnedRoom(roomId, { name, password } = {}) {
   invalidateRoomsListCache();
   scheduleRoomDestroy(room.id);
   return serializeRoom(room);
+}
+
+function initializeQuickListen(room, source) {
+  room.neteaseFmMode = FM_MODE_OFF;
+  room.playMode = 'order';
+  if (room.playlistRoaming?.enabled) room.playlistRoaming = { ...room.playlistRoaming, enabled: false };
+  if (!source.current) return;
+
+  const current = serializeQueueItemForRoom(source.current);
+  const position = getPlaybackTime(source);
+  setCurrentSong(room, {
+    ...current,
+    queueId: generateId(),
+    url: undefined,
+    requestedBy: '房主',
+    requestedById: source.creatorId,
+    addedAt: Date.now(),
+    likedByIds: [],
+    ownerPriority: 0,
+    priorityBy: '',
+    manualOrder: undefined,
+  });
+  room.currentTime = position;
+  room.isPlaying = Boolean(source.isPlaying);
+  room.startedAt = room.isPlaying ? Date.now() : null;
 }
 
 const coverResolveInflight = new Map();
@@ -2515,7 +2557,7 @@ export async function listRooms(userId = '', { resolveCovers = true } = {}) {
     return personalizeLobbyRooms(cachedListRooms, userId);
   }
 
-  const visible = Array.from(rooms.values());
+  const visible = Array.from(rooms.values()).filter((room) => !room.personal);
   // 不阻塞响应：已有直链同步规范化，缺封面后台解析
   if (resolveCovers) {
     for (const room of visible) scheduleLobbyCoverResolve(room);
@@ -2549,6 +2591,7 @@ function randomMatchRoomWeight(room) {
 }
 
 function isRoomRandomMatchable(room) {
+  if (room.personal) return false;
   // 无人房间无法交接房主体验，随机匹配只带用户进入已有成员在线的房间。
   if (room.users.size <= 0) return false;
   // 随机匹配只进入无需凭据的公开房，避免把用户带到锁房/密码页。
@@ -2899,7 +2942,7 @@ export function broadcastAdminSystemMessage(text, { roomIds } = {}) {
 
 export function getRoomPublic(roomId) {
   const room = rooms.get(roomId?.toUpperCase());
-  if (!room) return null;
+  if (!room || room.personal) return null;
   return {
     id: room.id,
     name: room.name,
@@ -6950,6 +6993,7 @@ function serializeRoom(room, options = {}) {
     chatMuted: forUserId ? isUserChatMuted(room, forUserId) : false,
     ownerId: room.ownerId,
     creatorId: room.creatorId ?? null,
+    personal: room.personal === true,
     ...(getRuntimeConfig().anonymousLoginEnabled && room.ownerAccountId ? { ownerAccountId: room.ownerAccountId } : {}),
     adminIds: getOrderedAdminIds(room),
     maxAdmins: getRoomMaxAdmins(room),
@@ -7044,6 +7088,7 @@ export function prepareRoomBroadcast(roomId) {
     muteAll: Boolean(room.muteAll),
     ownerId: room.ownerId,
     creatorId: room.creatorId ?? null,
+    personal: room.personal === true,
     ...(getRuntimeConfig().anonymousLoginEnabled && room.ownerAccountId ? { ownerAccountId: room.ownerAccountId } : {}),
     adminIds: getOrderedAdminIds(room),
     maxAdmins: getRoomMaxAdmins(room),
@@ -7224,7 +7269,7 @@ export function claimRoomsForAccountIdentity(sourceUserId, accountRoomUserId, ac
   if (!source || !target || !account) return { claimedRoomIds: [], conflictedRoomIds: [] };
 
   const result = claimAccountRooms({
-    rooms: [...rooms.values()],
+    rooms: [...rooms.values()].filter((room) => !room.personal),
     accountId: account,
     verifiedCreatorId: source,
     accountRoomUserId: target,

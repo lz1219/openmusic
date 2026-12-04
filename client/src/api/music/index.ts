@@ -411,9 +411,11 @@ export async function resolveDurationFromLyrics(
   return getDurationFromLrc(lrc, song.duration);
 }
 
-export async function createRoom(name?: string, password?: string): Promise<{ id: string; name: string }> {
+export async function createRoom(name?: string, password?: string, options?: { personal?: boolean; quickFrom?: string }): Promise<{ id: string; name: string }> {
   await requireSessionBootstrap();
-  const payload: { name?: string; password?: string } = {};
+  const payload: { name?: string; password?: string; personal?: boolean; quickFrom?: string } = {};
+  if (options?.personal) payload.personal = true;
+  if (options?.quickFrom) payload.quickFrom = options.quickFrom;
   if (name?.trim()) payload.name = name.trim();
   if (password?.trim()) payload.password = password.trim();
   const res = await fetchWithTimeout('/api/rooms', {

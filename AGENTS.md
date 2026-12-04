@@ -114,3 +114,12 @@ OpenMusic 是包含 Web、Node.js 服务端、Redis、Socket.IO、外部音乐�
 - `client/dist/version.json` 面向普通用户，只记录用户可感知的新功能、改进和错误修复
 - `version.json` 不记录管理员操作、后台风控、审计、部署和内部实现细节
 - `version.json` 的通知文案按“新功能”“改进”“错误修复”分类书写，避免重复和技术实现描述
+
+<!-- ai-workflow -->
+## AI 工作流
+
+安装位置、源版本与检查命令见 `.ai-workflow.json`。按任务需要读取其中登记的 Skill。
+局部修复保留简短计划和验证记录；若清单启用 relay-change，需要独立设计时读取其约定。
+收到“检查工作流”或“更新工作流”时，从登记上游的独立副本使用 workflow_update.py，
+先运行 --doctor；更新先预览确定提交，确认无冲突后按已授权范围应用并验证。
+<!-- /ai-workflow -->

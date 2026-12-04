@@ -636,7 +636,7 @@ export default function AccountAccess({
         <span className={`flex h-4 w-4 items-center justify-center rounded-full ${account ? 'bg-white text-black' : 'bg-white/10 text-white/70'}`}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : account ? <Check className="h-3.5 w-3.5" /> : <UserRound className="h-3.5 w-3.5" />}
         </span>
-        <span className={showSignupLabel && !account ? 'inline whitespace-nowrap' : 'hidden max-w-28 truncate sm:inline'}>{account ? (account.email || identityMap.values().next().value?.username || '我的账户') : showSignupLabel ? '登录 / 注册' : '登录'}</span>
+        <span className={showSignupLabel ? 'inline whitespace-nowrap' : 'hidden max-w-28 truncate sm:inline'}>{account ? (showSignupLabel ? '账户' : account.email || identityMap.values().next().value?.username || '我的账户') : showSignupLabel ? '登录 / 注册' : '登录'}</span>
       </button>}
 
       <Modal

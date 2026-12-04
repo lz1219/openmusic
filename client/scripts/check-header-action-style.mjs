@@ -19,9 +19,9 @@ assert.doesNotMatch(
   'account status icon must not make login actions taller than neighboring actions',
 );
 
-for (const [index, source] of sources.entries()) {
+for (let index = 1; index < sources.length; index += 1) {
   assert.match(
-    source,
+    sources[index],
     /headerPillCls/,
     `${files[index]} must use the shared desktop header action style`,
   );
@@ -29,6 +29,16 @@ for (const [index, source] of sources.entries()) {
 
 assert.match(
   sources[0],
-  /data-home-primary-actions[\s\S]{0,700}AccountAccess[\s\S]{0,700}MyRoomsAccess/,
-  'account actions must sit beside the OpenMusic brand',
+  /data-home-primary-actions[\s\S]{0,700}AccountAccess/,
+  'login and registration must stay in the workspace header',
+);
+assert.match(
+  sources[0],
+  /房间大厅[\s\S]{0,2200}<MyRoomsAccess showInWorkspace/,
+  'room management must remain accessible from the room lobby',
+);
+assert.match(
+  sources[0],
+  /className="om-product-membership"[\s\S]{0,170}共享会员/,
+  'shared membership must keep a visible text label',
 );

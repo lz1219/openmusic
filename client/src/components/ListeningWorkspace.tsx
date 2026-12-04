@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   ArrowRight, AudioLines, Clock3, Headphones, Heart, House, ListMusic,
-  MessagesSquare, Pause, Play, Radio, Sparkles, UsersRound,
+  MessagesSquare, Pause, Play, Sparkles, UsersRound,
 } from 'lucide-react';
 import { formatDuration, songKey } from '../api/music';
 import type { Song } from '../types';
@@ -30,7 +30,7 @@ export function ListeningNavigation({ view, onSelect, mobile = false }: {
       {items.map(({ id, label, icon: Icon }) => (
         <div key={id}>
           {!mobile && id === 'favorite' && <p>我的音乐</p>}
-          <button type="button" aria-current={view === id ? 'page' : undefined} onClick={() => onSelect(id)}>
+          <button type="button" aria-current={view === id || (mobile && id === 'favorite' && (view === 'playlists' || view === 'recent')) || (mobile && id === 'together' && view === 'lobby') ? 'page' : undefined} onClick={() => onSelect(id)}>
             <Icon size={17} aria-hidden="true" />
             {mobile && id === 'favorite' ? '音乐库' : label}
           </button>
@@ -71,7 +71,7 @@ function TrackDescription({ song }: { song: Song }) {
   </>;
 }
 
-export function TogetherActions({ onQuick, onLobby }: { onQuick: () => void; onLobby: () => void }) {
+export function TogetherActions({ onQuick, onLobby, lobbyTitle = '完整房间' }: { onQuick: () => void; onLobby: () => void; lobbyTitle?: string }) {
   return (
     <section className="om-workspace-panel">
       <h2>一起听</h2>
@@ -82,7 +82,7 @@ export function TogetherActions({ onQuick, onLobby }: { onQuick: () => void; onL
       </button>
       <button type="button" className="om-workspace-action" onClick={onLobby}>
         <MessagesSquare size={18} aria-hidden="true" />
-        <span><strong>完整房间</strong><small>聊天、点歌、队列和房间管理</small></span>
+        <span><strong>{lobbyTitle}</strong><small>聊天、点歌、队列和房间管理</small></span>
         <ArrowRight size={15} aria-hidden="true" />
       </button>
     </section>
@@ -90,7 +90,7 @@ export function TogetherActions({ onQuick, onLobby }: { onQuick: () => void; onL
 }
 
 export function ListeningOverview({ current, playing = false, queue, favorites, recent, onStart, onToggle,
-  onPlay, onFavorites, onRecent, onQuick, onLobby, action, status = '自己听' }: {
+  onPlay, onFavorites, onRecent, onQuick, onLobby, action, discovery, lobbyTitle, status = '自己听' }: {
   current?: Song | null;
   playing?: boolean;
   queue: Song[];
@@ -104,6 +104,8 @@ export function ListeningOverview({ current, playing = false, queue, favorites, 
   onQuick: () => void;
   onLobby: () => void;
   action?: ReactNode;
+  discovery?: ReactNode;
+  lobbyTitle?: string;
   status?: string;
 }) {
   return (
@@ -111,36 +113,35 @@ export function ListeningOverview({ current, playing = false, queue, favorites, 
       <div className="om-workspace-heading"><h1>听歌</h1><span className="om-workspace-status">{status}</span></div>
       <div className="om-workspace-overview-grid">
         <div className="om-workspace-stack">
-          <section className="om-workspace-now">
+          <section className="om-workspace-now" data-idle={!current || undefined}>
             <div>
-              <p className="om-workspace-now-label"><AudioLines size={16} aria-hidden="true" /> 正在播放</p>
-              <h2>{current?.name || '还没有歌曲'}</h2>
-              <p>{current ? [current.artist, current.album].filter(Boolean).join(' · ') : '搜索歌曲，或从收藏开始播放'}</p>
+              {current && <p className="om-workspace-now-label"><AudioLines size={15} aria-hidden="true" /> 正在播放</p>}
+              <h2>{current?.name || '从一首歌开始'}</h2>
+              {current && <p>{[current.artist, current.album].filter(Boolean).join(' · ')}</p>}
               <div className="om-workspace-now-actions">
                 <button className="om-workspace-primary" type="button" onClick={current ? onToggle : onStart} disabled={Boolean(current && !onToggle)}>
                   {playing ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
-                  {current ? playing ? '暂停播放' : '继续播放' : '开始听歌'}
+                  {current ? playing ? '暂停播放' : '继续播放' : '搜索歌曲'}
                 </button>
                 {action}
               </div>
             </div>
-            <div className="om-workspace-now-art">
-              {current ? <SongCover song={current} size="medium" className="om-workspace-cover" /> : <Radio size={38} strokeWidth={1.3} aria-hidden="true" />}
-            </div>
+            {current && <div className="om-workspace-now-art"><SongCover song={current} size="medium" className="om-workspace-cover" /></div>}
           </section>
-          <section>
+          {favorites.length > 0 && <section>
             <div className="om-workspace-panel-heading"><h2>我的收藏</h2><button type="button" onClick={onFavorites}>查看分类 <ArrowRight size={15} aria-hidden="true" /></button></div>
             <ListeningTrackRows songs={favorites.slice(0, 3)} empty="还没有可显示的收藏" onPlay={onPlay} />
-          </section>
+          </section>}
         </div>
-        <div className="om-workspace-stack">
+        <div className="om-workspace-stack om-workspace-sidebar">
           <section className="om-workspace-panel">
-            <div className="om-workspace-panel-heading"><h2>接下来播放</h2><small>{queue.length} 首</small></div>
+            <div className="om-workspace-panel-heading"><h2>接下来播放</h2>{queue.length > 0 && <small>{queue.length} 首</small>}</div>
             <ListeningTrackRows songs={queue.slice(0, 5)} empty="播放队列为空" />
           </section>
-          <TogetherActions onQuick={onQuick} onLobby={onLobby} />
+          <TogetherActions onQuick={onQuick} onLobby={onLobby} lobbyTitle={lobbyTitle} />
         </div>
       </div>
+      {discovery}
       <section className="om-workspace-recent">
         <div className="om-workspace-panel-heading"><h2>最近播放</h2><button type="button" onClick={onRecent}>查看全部 <ArrowRight size={15} aria-hidden="true" /></button></div>
         {recent.length ? (

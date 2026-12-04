@@ -195,6 +195,18 @@ export async function getSongUrl(
   return (await getSongUrlInfo(song, qualityOverride, options)).url;
 }
 
+export async function fetchPersonalFm(source: MusicSource, mode: string, excludeIds: string[], currentSongId?: string, signal?: AbortSignal): Promise<Song[]> {
+  const response = await fetchWithTimeout('/api/music/personal-fm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source, mode, excludeIds, currentSongId }),
+    signal,
+  }, 35_000);
+  const body = await response.json() as { error?: string; songs?: Song[] };
+  if (!response.ok) throw new Error(body.error || '暂时无法加载私人漫游');
+  return body.songs || [];
+}
+
 export {
   getQualityLabel,
   normalizeRoomAudioQuality,
@@ -411,11 +423,21 @@ export async function resolveDurationFromLyrics(
   return getDurationFromLrc(lrc, song.duration);
 }
 
-export async function createRoom(name?: string, password?: string, options?: { personal?: boolean; quickFrom?: string }): Promise<{ id: string; name: string }> {
+type QuickPlayback = { song: Song | null; position: number; playing: boolean };
+
+export async function createRoom(name?: string, password?: string, options?: { personal?: boolean; quickFrom?: string; quickPlayback?: QuickPlayback }): Promise<{ id: string; name: string }> {
   await requireSessionBootstrap();
-  const payload: { name?: string; password?: string; personal?: boolean; quickFrom?: string } = {};
+  const payload: { name?: string; password?: string; personal?: boolean; quickFrom?: string; quickPlayback?: QuickPlayback } = {};
   if (options?.personal) payload.personal = true;
   if (options?.quickFrom) payload.quickFrom = options.quickFrom;
+  if (options?.quickPlayback) {
+    const { song, position, playing } = options.quickPlayback;
+    payload.quickPlayback = {
+      position,
+      playing,
+      song: song ? { id: song.id, source: song.source, name: song.name, artist: song.artist, album: song.album, pic: song.pic } : null,
+    };
+  }
   if (name?.trim()) payload.name = name.trim();
   if (password?.trim()) payload.password = password.trim();
   const res = await fetchWithTimeout('/api/rooms', {

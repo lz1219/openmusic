@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 
 export const PRODUCT_THEMES = [
-  { id: 'classic', label: '经典红白', accent: '#c52d45', canvas: '#f7f4f0' },
-  { id: 'midnight', label: '午夜蓝', accent: '#91adff', canvas: '#161e33' },
-  { id: 'mint', label: '薄荷浅色', accent: '#18795f', canvas: '#edf5ef' },
+  { id: 'paper', label: '白红', accent: '#bb243e', canvas: '#fffdf9' },
+  { id: 'graphite', label: '石墨', accent: '#efd5a4', canvas: '#141310' },
+  { id: 'midnight', label: '午夜蓝', accent: '#b5c6ff', canvas: '#131a2c' },
 ] as const;
 
 export type ProductTheme = typeof PRODUCT_THEMES[number]['id'];
@@ -13,9 +13,10 @@ const STORAGE_KEY = 'openmusic:product-theme';
 function readTheme(): ProductTheme {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    return PRODUCT_THEMES.find((theme) => theme.id === stored)?.id ?? 'classic';
+    if (stored === 'mint') return 'paper';
+    return PRODUCT_THEMES.find((theme) => theme.id === stored)?.id ?? 'paper';
   } catch {
-    return 'classic';
+    return 'paper';
   }
 }
 

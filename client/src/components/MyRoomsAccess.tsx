@@ -8,7 +8,7 @@ import { headerPillCls } from '../lib/homeHeaderActions';
 import Modal from './Modal';
 import MusicLoading from './MusicLoading';
 
-export default function MyRoomsAccess() {
+export default function MyRoomsAccess({ showInWorkspace = false }: { showInWorkspace?: boolean }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -44,9 +44,9 @@ export default function MyRoomsAccess() {
   if (!authenticated) return null;
   return (
     <>
-      <button type="button" onClick={show} className={`${headerPillCls} hidden`}>
-        <DoorOpen className="h-4 w-4" />
-        <span className="hidden sm:inline">我的房间</span>
+      <button type="button" onClick={show} className={showInWorkspace ? 'om-product-more' : `${headerPillCls} hidden`}>
+        <DoorOpen className="h-4 w-4" aria-hidden="true" />
+        <span className={showInWorkspace ? undefined : 'hidden sm:inline'}>我的房间</span>
       </button>
       <Modal
         open={open}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { songKey } from '../api/music';
+import { fetchWithTimeout } from '../api/http';
 import { useSocket } from './useSocket';
 import type { FavoriteSong, Song } from '../types';
 import { fetchAccountSession } from '../lib/accountAuth';
@@ -123,8 +124,31 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export function useFavorites() {
-  const { listFavorites, listFavoriteCategories, createFavoriteCategory, renameFavoriteCategory, deleteFavoriteCategory, setFavorite, setFavoriteCategory, importFavorites: importFavoritesOnServer } = useSocket();
+async function fetchFavorites<Result>(path = '', init?: RequestInit): Promise<Result> {
+  const response = await fetchWithTimeout(`/api/account/favorites${path}`, init);
+  return await response.json() as Result;
+}
+
+const listAccountFavorites = () => fetchFavorites<{ success: boolean; favorites?: FavoriteSong[]; error?: string }>();
+const listAccountCategories = () => fetchFavorites<{ success: boolean; categories?: string[]; error?: string }>('/categories');
+const setAccountFavorite = (song: Song, favorite: boolean) => fetchFavorites<{ success: boolean; favorites?: FavoriteSong[]; error?: string }>('', {
+  method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ song, favorite }),
+});
+const createAccountFavoriteCategory = (name: string) => fetchFavorites<{ success: boolean; category?: string; categories?: string[]; error?: string }>('/categories', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+});
+const assignAccountFavoriteCategory = (song: FavoriteSong, category: string) => fetchFavorites<{ success: boolean; favorites?: FavoriteSong[]; category?: string | null; error?: string }>('/categories', {
+  method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ song, category }),
+});
+
+export function useFavorites({ useAccountApi = false } = {}) {
+  const socket = useSocket();
+  const { renameFavoriteCategory, deleteFavoriteCategory, importFavorites: importFavoritesOnServer } = socket;
+  const listFavorites = useAccountApi ? listAccountFavorites : socket.listFavorites;
+  const listFavoriteCategories = useAccountApi ? listAccountCategories : socket.listFavoriteCategories;
+  const setFavorite = useAccountApi ? setAccountFavorite : socket.setFavorite;
+  const createFavoriteCategory = useAccountApi ? createAccountFavoriteCategory : socket.createFavoriteCategory;
+  const setFavoriteCategory = useAccountApi ? assignAccountFavoriteCategory : socket.setFavoriteCategory;
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => sharedFavoriteIds);
   const [favoriteSongs, setFavoriteSongs] = useState<FavoriteSong[]>(() => sharedFavoriteSongs);
   const [syncState, setSyncState] = useState<FavoritesSyncState>(() => sharedSyncState);

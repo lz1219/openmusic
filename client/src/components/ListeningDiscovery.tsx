@@ -16,7 +16,7 @@ const sections = [
 type Section = typeof sections[number]['id'];
 type Collection = { id: string; name: string; cover?: string; subtitle?: string; load: () => Promise<Song[]> };
 
-export default function ListeningDiscovery({ onPlay }: { onPlay: (song: Song) => void }) {
+export default function ListeningDiscovery({ onPlay, compact = false }: { onPlay: (song: Song, context?: Song[]) => void; compact?: boolean }) {
   const [section, setSection] = useState<Section>('recommend');
   const [collections, setCollections] = useState<Collection[]>([]);
   const [songs, setSongs] = useState<Song[]>([]);
@@ -63,23 +63,23 @@ export default function ListeningDiscovery({ onPlay }: { onPlay: (song: Song) =>
 
   return (
     <>
-      <div className="om-workspace-heading"><h1>发现</h1></div>
-      <div className="om-workspace-filters" aria-label="发现分类">
+      {!compact && <div className="om-workspace-heading"><h1>发现</h1></div>}
+      {!compact && <div className="om-workspace-filters" aria-label="发现分类">
         {sections.map(({ id, label }) => (
           <button type="button" key={id} aria-pressed={section === id} onClick={() => { setSection(id); setCollection(null); }}>{label}</button>
         ))}
-      </div>
-      <section className="om-workspace-panel">
+      </div>}
+      <section className={compact ? 'om-home-discovery-shelf' : 'om-workspace-panel'}>
         <div className="om-workspace-panel-heading"><h2>{collection?.name ?? sections.find(({ id }) => id === section)?.label}</h2>
           {collection && <button type="button" onClick={() => setCollection(null)}>返回列表</button>}
         </div>
         {loading ? <p role="status" className="om-workspace-placeholder">正在加载…</p> : error ? (
           <div className="om-workspace-placeholder"><p role="alert">{error}</p><button className="om-workspace-primary mt-3" type="button" onClick={() => setAttempt(attempt + 1)}>重试</button></div>
         ) : section === 'charts' || collection ? (
-          <ListeningTrackRows songs={songs} empty="暂无歌曲" onPlay={onPlay} />
+          <ListeningTrackRows songs={songs} empty="暂无歌曲" onPlay={(song) => onPlay(song, songs.slice(songs.indexOf(song) + 1))} />
         ) : collections.length ? (
           <div className="om-workspace-collections">
-            {collections.map((item) => (
+            {collections.slice(0, compact ? 6 : collections.length).map((item) => (
               <button key={item.id} type="button" onClick={() => setCollection(item)}>
                 <div>{item.cover ? <img src={item.cover} loading="lazy" alt="" /> : <Disc3 size={30} aria-hidden="true" />}</div>
                 <strong>{item.name}</strong>

@@ -157,7 +157,7 @@ export async function fetchMetingFmSongs(fmMode = DEFAULT_FM_MODE, options = {})
   const mode = normalizeFmMode(fmMode);
   const source = normalizeFmSource(options.source);
   const onAccountInvalid = typeof options.onAccountInvalid === 'function' ? options.onAccountInvalid : null;
-  const cooldownKey = `${roomId}:${source}:${mode}`;
+  const cooldownKey = `${options.accountScope || roomId}:${source}:${mode}`;
   const now = Date.now();
   for (const [key, until] of fmFailureCooldowns) {
     if (until <= now) fmFailureCooldowns.delete(key);

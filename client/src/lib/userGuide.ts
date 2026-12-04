@@ -9,6 +9,7 @@
 
 export type GuideFeatureId =
   | 'home-account'
+  | 'home-listening'
   | 'home-nickname'
   | 'home-match'
   | 'home-create'
@@ -53,6 +54,7 @@ const GUIDE_EVENT = 'openmusic:guide-feature-used';
 
 const ALL_FEATURE_IDS: GuideFeatureId[] = [
   'home-account',
+  'home-listening',
   'home-nickname',
   'home-match',
   'home-create',
@@ -101,10 +103,17 @@ export const GUIDE_STEPS: GuideStep[] = [
     side: 'bottom',
   },
   {
+    id: 'home-listening',
+    scope: 'home',
+    title: '自己听',
+    body: '直接播放搜索结果、收藏或歌单中的歌曲。浏览工作台和房间大厅时，歌曲和队列会继续播放。想和好友同步听歌，再生成共听邀请。',
+    side: 'top',
+  },
+  {
     id: 'home-create',
     scope: 'home',
     title: '创建房间',
-    body: '创建房间，分享房间号邀请好友',
+    body: '在房间大厅创建房间，分享房间号邀请好友。',
     side: 'bottom',
   },
   {

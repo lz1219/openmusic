@@ -144,6 +144,13 @@ export function createAccountMusicService({
     return result;
   }
 
+  async function getPlaybackCredential(rawAccountId, rawPlatform) {
+    const id = requireAccount(rawAccountId);
+    const plat = requirePlatform(rawPlatform);
+    const record = await readRecord(requireStore(getStore), id, plat);
+    return record?.metadata.isValid === false ? '' : record?.cookie || '';
+  }
+
   async function save(rawAccountId, rawPlatform, rawMetadata, cookie) {
     const id = requireAccount(rawAccountId);
     const plat = requirePlatform(rawPlatform);
@@ -273,7 +280,7 @@ export function createAccountMusicService({
     }
   }
 
-  return { list, save, remove, setShared, rememberRoom, restoreRoom, migrateAnonymous };
+  return { list, getPlaybackCredential, save, remove, setShared, rememberRoom, restoreRoom, migrateAnonymous };
 }
 
 export { accountId, platform, roomId };

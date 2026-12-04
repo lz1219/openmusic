@@ -1,26 +1,29 @@
 import RoomCardBadges from '../components/RoomCardBadges';
-import { Suspense, lazy, useState, useEffect, useCallback, useMemo, memo, useRef } from 'react';
+import { Suspense, lazy, useState, useEffect, useCallback, useId, useMemo, memo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Users, ArrowRight, Lock, ListMusic,
   Loader2, RefreshCw, Plus, X, Disc3, Sparkles, History, HeartHandshake,
-  Play, Activity, Search, ShieldCheck, Download, Shuffle, Headphones, LogIn, SkipBack, SkipForward, ListOrdered
+  Play, Pause, Activity, Search, ShieldCheck, Download, Shuffle, Headphones, LogIn
 } from 'lucide-react';
 import { createRoom, checkRoom, consumePrefetchedRooms, listRooms, randomMatchRoom } from '../api/meting';
 import { useRoomStore } from '../stores/roomStore';
 import { useSocket } from '../hooks/useSocket';
 import { isHostPageHidden, subscribeHostVisibility } from '../hooks/useVisualRenderPolicy';
-import type { RoomSummary, Song } from '../types';
+import type { MusicSource, RoomSummary, Song } from '../types';
 import { usePageSeo } from '../lib/seo';
-import { searchAllSongs } from '../api/music';
+import { formatDuration, searchAllSongs, songKey } from '../api/music';
 import { importPlaylist, searchPlaylists, type PlaylistSearchItem } from '../api/music/playlist';
+import { DEFAULT_FM_MODE, getFmModeOptions, getFmSourceLabel } from '../api/music/fmMode';
 import { useFavorites } from '../hooks/useFavorites';
+import { usePersonalPlayback } from '../hooks/usePersonalPlayback';
 import {
   ListeningNavigation, ListeningOverview, ListeningTrackRows, TogetherActions, type ListeningView,
 } from '../components/ListeningWorkspace';
 import { readListeningHistory } from '../lib/listeningHistory';
 import { partitionRoomsByRecent, sortRecentRooms } from '../lib/recentRooms';
-import { getStoredRoomPassword } from '../lib/roomPassword';
+import { getStoredRoomPassword, rememberRoomPassword } from '../lib/roomPassword';
+import { IMMERSIVE_SCENES, readImmersiveScene, writeImmersiveScene, type ImmersiveScene } from '../lib/immersiveScene';
 import { areRoomListsEqual, isLobbyHardLocked, sortLobbyRooms } from '../lib/roomListCompare';
 import { resizeCoverUrl } from '../lib/coverUrl';
 import { markRoomConfigApplyPending, rememberLatestCreatedRoom } from '../lib/roomConfigCache';
@@ -33,11 +36,13 @@ import {
 import Tooltip from '../components/Tooltip';
 import Toast from '../components/Toast';
 import ProductActions from '../components/ProductActions';
+import PersonalPlayerDock from '../components/PersonalPlayerDock';
 
 const ClientDownloadModal = lazy(() => import('../components/ClientDownloadModal'));
 const MusicContributionModal = lazy(() => import('../components/MusicContributionModal'));
 const ListeningDiscovery = lazy(() => import('../components/ListeningDiscovery'));
 const ListeningPlaylists = lazy(() => import('../components/ListeningPlaylists'));
+const ListeningScene = lazy(() => import('../components/immersive/ListeningScene'));
 const SiteAnnouncementPopup = lazy(() => import('../components/SiteAnnouncementPopup'));
 const UserGuideTour = lazy(() => import('../components/UserGuideTour'));
 import BrandMark from '../components/BrandMark';
@@ -46,7 +51,6 @@ import { getRememberedAdminEntryPath } from '../lib/adminEntryShortcut';
 import { markGuideFeatureUsed } from '../lib/userGuide';
 import { useSiteFeaturesStore } from '../stores/siteFeaturesStore';
 import type { MusicAccountPlatform } from '../lib/musicAccountQr';
-import { headerIconCls } from '../lib/homeHeaderActions';
 import AccountAccess from '../components/AccountAccess';
 import { fetchAccountSession, persistAccountNickname } from '../lib/accountAuth';
 import { ensureFreshAccountAccess, hasAnonymousAccess } from '../lib/accountAccessSession';
@@ -275,6 +279,7 @@ function Modal({
   onClose: () => void;
   children: React.ReactNode;
 }) {
+  const titleId = useId();
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button
@@ -282,16 +287,18 @@ function Modal({
         className="absolute inset-0 room-feature-scrim backdrop-blur-md transition-opacity"
         onClick={onClose}
         aria-label="关闭"
+        tabIndex={-1}
       />
-      <div className="room-feature-dialog relative w-full max-w-md rounded-[32px] border border-white/10 shadow-2xl p-7 animate-fade-in">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }} className="room-feature-dialog relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-auto rounded-[32px] border border-white/10 shadow-2xl p-5 sm:p-7 animate-fade-in">
         <div className="flex items-center justify-between mb-6">
-          <h2 className="text-xl font-bold text-white tracking-tight">{title}</h2>
+          <h2 id={titleId} className="text-xl font-bold text-white tracking-tight">{title}</h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-full text-white/40 bg-white/5 hover:text-white hover:bg-white/10 transition-colors"
+            aria-label="关闭弹窗"
+            className="om-product-more"
           >
-            <X className="w-5 h-5" />
+            <X size={16} aria-hidden="true" /> 关闭
           </button>
         </div>
         {children}
@@ -319,7 +326,11 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
   const accountId = useRoomStore((s) => s.nicknameAccountId);
   const setNickname = useRoomStore((s) => s.setNicknameDraft);
   const { leaveRoom } = useSocket();
-  const { favorites, categories, listFavorites } = useFavorites();
+  const {
+    favorites, categories, listFavorites, isFavorite, toggleFavorite,
+    addCategory, setFavoriteCategory: assignFavoriteCategory,
+  } = useFavorites({ useAccountApi: !embedded });
+  const player = usePersonalPlayback(embedded ? null : accountId, favorites);
   const [view, setView] = useState<ListeningView>(() => embedded || location.state?.workspaceView === 'lobby' ? 'lobby' : 'home');
   const [keyword, setKeyword] = useState('');
   const [results, setResults] = useState<Song[]>([]);
@@ -331,8 +342,23 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
   const searchRequest = useRef<AbortController | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [favoriteCategory, setFavoriteCategory] = useState<string | null>(null);
-  const openingPersonalRoom = useRef(false);
-  const history = useMemo(() => readListeningHistory(accountId), [accountId]);
+  const [categoryOpen, setCategoryOpen] = useState(false);
+  const [categorySongKey, setCategorySongKey] = useState('');
+  const [categoryTarget, setCategoryTarget] = useState('');
+  const [newCategory, setNewCategory] = useState('');
+  const [categorySaving, setCategorySaving] = useState(false);
+  const [categoryError, setCategoryError] = useState('');
+  const startingTogether = useRef(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteStarting, setInviteStarting] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [favoriteSaving, setFavoriteSaving] = useState(false);
+  const [fmOpen, setFmOpen] = useState(false);
+  const [fmSource, setFmSource] = useState<MusicSource>('netease');
+  const [fmMode, setFmMode] = useState(DEFAULT_FM_MODE);
+  const [immersive, setImmersive] = useState(false);
+  const [scene, setScene] = useState<ImmersiveScene>(readImmersiveScene);
+  const history = useMemo(() => readListeningHistory(accountId), [accountId, player.current, player.playing]);
 
   useEffect(() => {
     if (embedded) return;
@@ -352,7 +378,6 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
   const [matchError, setMatchError] = useState('');
 
   const [showCreate, setShowCreate] = useState(false);
-  const [quickCreate, setQuickCreate] = useState(false);
   const [showJoin, setShowJoin] = useState(false);
   const [createRoomName, setCreateRoomName] = useState('');
   const [createPassword, setCreatePassword] = useState('');
@@ -380,14 +405,12 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
     return false;
   }, []);
 
-  const openRoomDialog = async (kind: 'create' | 'join', quick = false) => {
+  const openRoomDialog = async (kind: 'create' | 'join') => {
     if (!await requireHomeAccount()) return;
     setError('');
     setModalError('');
-    if (kind === 'create') {
-      setQuickCreate(quick);
-      setShowCreate(true);
-    } else setShowJoin(true);
+    if (kind === 'create') setShowCreate(true);
+    else setShowJoin(true);
     markGuideFeatureUsed(kind === 'create' ? 'home-create' : 'home-join');
   };
 
@@ -520,22 +543,90 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
     setView(next);
   };
 
-  const startListening = async (selection?: Song | Song[]) => {
-    if (openingPersonalRoom.current) return;
-    openingPersonalRoom.current = true;
+  const startListening = (selection: Song | Song[], context?: Song[]) => {
+    if (!accountId) {
+      window.dispatchEvent(new Event('openmusic:account-auth-required'));
+      return;
+    }
+    markGuideFeatureUsed('home-listening');
+    player.select(selection, context);
+  };
+
+  const findMusic = () => {
+    selectView('discover');
+    searchInput.current?.focus();
+  };
+
+  const saveCurrentFavorite = async () => {
+    if (!player.current || favoriteSaving) return;
+    setFavoriteSaving(true);
     try {
-      if (!await fetchAccountSession()) {
-        window.dispatchEvent(new Event('openmusic:account-auth-required'));
-        return;
+      const result = await toggleFavorite(player.current);
+      if (!result.success) setToast({ message: result.error, type: 'error' });
+    } finally {
+      setFavoriteSaving(false);
+    }
+  };
+
+  const openCategoryEditor = () => {
+    const first = favorites.find((song) => favoriteCategory === null || (song.category || '') === favoriteCategory);
+    setCategorySongKey(first ? songKey(first) : '');
+    setCategoryTarget(first?.category || '');
+    setNewCategory('');
+    setCategoryError('');
+    setCategoryOpen(true);
+  };
+
+  const saveCategory = async () => {
+    if (!accountId || categorySaving) return;
+    const song = favorites.find((item) => songKey(item) === categorySongKey);
+    const name = newCategory.trim();
+    if (!song && !name) return;
+    setCategorySaving(true);
+    setCategoryError('');
+    try {
+      let target = categoryTarget;
+      if (name) {
+        const added = await addCategory(name);
+        if (!added.success) throw new Error(added.error || '创建分类失败');
+        target = added.category || name;
+        setNewCategory('');
+        setCategoryTarget(target);
       }
-      const room = await createRoom(undefined, undefined, { personal: true });
-      navigate(`/room/${room.id}`, {
-        state: Array.isArray(selection) ? { initialSongs: selection } : selection ? { initialSong: selection } : undefined,
+      if (song) {
+        const changed = await assignFavoriteCategory(song, target);
+        if (!changed.success) throw new Error(changed.error || '更新收藏分类失败');
+      }
+      if (favoriteCategory !== null) setFavoriteCategory(target);
+      setCategoryOpen(false);
+    } catch (reason) {
+      setCategoryError(reason instanceof Error ? reason.message : '更新收藏分类失败');
+    } finally {
+      setCategorySaving(false);
+    }
+  };
+
+  const startTogether = async () => {
+    if (startingTogether.current) return;
+    if (!accountId) {
+      setInviteOpen(false);
+      window.dispatchEvent(new Event('openmusic:account-auth-required'));
+      return;
+    }
+    startingTogether.current = true;
+    setInviteStarting(true);
+    try {
+      const password = crypto.randomUUID().slice(0, 12);
+      const room = await createRoom('一起听', password, { quickPlayback: player.snapshot() });
+      rememberRoomPassword(room.id, password, accountId);
+      navigate(`/room/${room.id}?listen=1`, {
+        state: { password, inviteOnEnter: true },
       });
     } catch (reason) {
-      setToast({ message: reason instanceof Error ? reason.message : '独听会话暂不可用，请重试', type: 'error' });
+      setToast({ message: reason instanceof Error ? reason.message : '无法发起一起听，请稍后重试', type: 'error' });
     } finally {
-      openingPersonalRoom.current = false;
+      startingTogether.current = false;
+      setInviteStarting(false);
     }
   };
 
@@ -589,7 +680,7 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
       setShowCreate(false);
       setCreateRoomName('');
       setCreatePassword('');
-      goToRoom(room.id, pwd || undefined, quickCreate);
+      goToRoom(room.id, pwd || undefined);
     } catch (err) {
       const msg = err instanceof Error ? err.message.trim() : '';
       if (msg.startsWith('你创建房间有点频繁啦') || msg.startsWith('刚刚已经创建过房间啦')) {
@@ -680,6 +771,7 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
 
   const inputCls =
     'home-modal-input w-full rounded-2xl px-5 py-3.5 text-white text-[15px] caret-white placeholder:text-white/30 outline-none border border-white/10 bg-[#1a1a1a] focus:border-netease-red/60 transition-[border-color] duration-200';
+  const inLibrary = view === 'favorite' || view === 'playlists' || view === 'recent';
 
   return (
     <div className="om-product-home om-workspace-shell h-full" data-embedded={embedded || undefined}>
@@ -705,32 +797,32 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
                 showSignupLabel
                 onOpenChange={setAccountPanelOpen}
               />
-              <MyRoomsAccess />
             </div>
           </div>
 
           <div className={`flex items-center gap-2 sm:gap-2.5 ${qqGroupUrl ? 'max-[359px]:ml-auto' : ''}`}>
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <ProductActions onInvite={() => selectView('together')} />
+              <ProductActions onImmersive={player.current ? () => setImmersive(true) : undefined} onInvite={() => setInviteOpen(true)} />
               <div className="home-header-aux hidden items-center gap-1.5 md:flex">
               <Tooltip content="下载客户端">
-                <button type="button" onClick={() => setDownloadModalOpen(true)} className={`inline-flex ${headerIconCls}`} aria-label="下载客户端">
-                  <Download className="home-header-icon__download h-5 w-5" />
+                <button type="button" onClick={() => setDownloadModalOpen(true)} className="om-product-more">
+                  <Download size={16} aria-hidden="true" /> 下载客户端
                 </button>
               </Tooltip>
               {qqGroupUrl && (
                 <Tooltip content="加入 QQ 群">
-                  <a href={qqGroupUrl} target="_blank" rel="noopener noreferrer" className={`inline-flex ${headerIconCls}`} aria-label="加入 QQ 群">
+                  <a href={qqGroupUrl} target="_blank" rel="noopener noreferrer" className="om-product-more">
                     <svg viewBox="0 0 1024 1024" className="h-5 w-5" fill="currentColor" aria-hidden="true">
                       <path d="M824.8 613.2c-16-51.4-34.4-94.6-62.7-165.3C766.5 262.2 689.3 112 511.5 112 331.7 112 256.2 265.2 261 447.9c-28.4 70.8-46.7 113.7-62.7 165.3-34 109.5-23 154.8-14.6 155.8 18 2.2 70.1-82.4 70.1-82.4 0 49 25.2 112.9 79.8 159-26.4 8.1-85.7 29.9-71.6 53.8 11.4 19.3 196.2 12.3 249.5 6.3 53.3 6 238.1 13 249.5-6.3 14.1-23.8-45.3-45.7-71.6-53.8 54.6-46.2 79.8-110.1 79.8-159 0 0 52.1 84.6 70.1 82.4 8.5-1.1 19.5-46.4-14.5-155.8z" />
                     </svg>
+                    加入 QQ 群
                   </a>
                 </Tooltip>
               )}
               {adminEntryPath && (
                 <Tooltip content="管理后台（仅本机可见）">
-                  <a href={adminEntryPath} className={`hidden sm:inline-flex ${headerIconCls}`} aria-label="管理后台">
-                    <ShieldCheck className="home-header-icon__shield w-5 h-5" />
+                  <a href={adminEntryPath} className="om-product-more">
+                    <ShieldCheck size={16} aria-hidden="true" /> 管理后台
                   </a>
                 </Tooltip>
               )}
@@ -747,24 +839,39 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
       </header>}
 
       <main className="om-workspace-main custom-scrollbar">
+        {inLibrary && (
+          <>
+            <div className="om-workspace-heading"><h1>音乐库</h1></div>
+            <div className="om-workspace-library-tabs" role="group" aria-label="音乐库栏目">
+              <button type="button" aria-pressed={view === 'favorite'} onClick={() => selectView('favorite')}>收藏</button>
+              <button type="button" aria-pressed={view === 'playlists'} onClick={() => selectView('playlists')}>歌单</button>
+              <button type="button" aria-pressed={view === 'recent'} onClick={() => selectView('recent')}>播放历史</button>
+            </div>
+          </>
+        )}
         {view === 'home' ? (
           <ListeningOverview
-            queue={[]} favorites={favorites} recent={history}
-            onStart={() => { selectView('discover'); searchInput.current?.focus(); }}
-            onPlay={(song) => void startListening(song)}
+            current={player.current} playing={player.playing} queue={player.songs.slice(player.currentIndex + 1)} favorites={favorites} recent={history}
+            onStart={findMusic}
+            onToggle={() => { void player.toggle(); }}
+            onPlay={(song) => startListening(song)}
             onFavorites={() => selectView('favorite')}
             onRecent={() => selectView('recent')}
-            onQuick={() => selectView('together')}
+            onQuick={() => setInviteOpen(true)}
             onLobby={() => selectView('lobby')}
+            lobbyTitle="房间大厅"
+            action={player.current && <button className="om-product-more" type="button" onClick={() => setImmersive(true)}>沉浸播放</button>}
+            discovery={accountId && <Suspense fallback={null}><ListeningDiscovery compact onPlay={startListening} /></Suspense>}
+            status="自己听"
           />
         ) : view === 'discover' ? (
           <Suspense fallback={<MusicLoading label="正在加载发现" inline />}>
-            <ListeningDiscovery onPlay={(song) => void startListening(song)} />
+            <ListeningDiscovery onPlay={startListening} />
           </Suspense>
         ) : view === 'together' ? (
           <>
             <div className="om-workspace-heading"><h1>一起听</h1></div>
-            <TogetherActions onQuick={() => void openRoomDialog('create', true)} onLobby={() => selectView('lobby')} />
+            <TogetherActions onQuick={() => setInviteOpen(true)} onLobby={() => selectView('lobby')} lobbyTitle="房间大厅" />
           </>
         ) : view === 'search' ? (
           <>
@@ -786,35 +893,34 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
                     </button>
                   )) : <p className="om-workspace-placeholder">没有找到歌单，试试其他关键词</p>
                 )
-                : <ListeningTrackRows songs={results} empty="没有找到歌曲，试试其他关键词" onPlay={(song) => void startListening(song)} />}
+                : <ListeningTrackRows songs={results} empty="没有找到歌曲，试试其他关键词" onPlay={(song) => startListening(song, results.slice(results.indexOf(song) + 1))} />}
             </section>
           </>
         ) : view === 'favorite' ? (
           <>
-            <div className="om-workspace-heading"><h1>我的收藏</h1></div>
             <div className="om-workspace-filters" aria-label="收藏分类">
-              <button type="button" aria-pressed={favoriteCategory === null} onClick={() => setFavoriteCategory(null)}>全部</button>
+              <button type="button" aria-pressed={favoriteCategory === null} onClick={() => setFavoriteCategory(null)}>全部收藏</button>
               <button type="button" aria-pressed={favoriteCategory === ''} onClick={() => setFavoriteCategory('')}>未分类</button>
               {categories.map((category) => <button key={category} type="button" aria-pressed={favoriteCategory === category} onClick={() => setFavoriteCategory(category)}>{category}</button>)}
+              {accountId && <button type="button" onClick={openCategoryEditor}>整理分类</button>}
             </div>
             <section className="om-workspace-panel">
-              <ListeningTrackRows songs={favoriteCategory === null ? favorites : favorites.filter((song) => (song.category || '') === favoriteCategory)} empty={accountId ? '此分类目前没有歌曲' : '登录后可查看收藏与分类'} onPlay={(song) => void startListening(song)} />
+              <ListeningTrackRows songs={favoriteCategory === null ? favorites : favorites.filter((song) => (song.category || '') === favoriteCategory)} empty={accountId ? '此分类目前没有歌曲' : '登录后可查看收藏与分类'} onPlay={(song) => startListening(song, favorites.filter((item) => favoriteCategory === null || (item.category || '') === favoriteCategory))} />
             </section>
           </>
         ) : view === 'playlists' ? (
           <Suspense fallback={<MusicLoading label="正在加载歌单" inline />}>
             <ListeningPlaylists
               key={accountId || 'signed-out'} accountId={accountId} favorites={favorites}
+              showHeading={false}
               onLogin={() => window.dispatchEvent(new Event('openmusic:account-auth-required'))}
-              onPlay={(song) => { void startListening(song); }}
-              onPlayAll={(songs) => { void startListening(songs); }}
+              onPlay={startListening}
+              onPlayAll={startListening}
+              onRoam={(songs) => { player.setMode('shuffle-loop'); startListening(songs); }}
             />
           </Suspense>
         ) : view === 'recent' ? (
-          <>
-            <div className="om-workspace-heading"><h1>播放历史</h1></div>
-            <section className="om-workspace-panel"><ListeningTrackRows songs={history} empty="还没有播放记录" onPlay={(song) => void startListening(song)} /></section>
-          </>
+          <section className="om-workspace-panel"><ListeningTrackRows songs={history} empty="还没有播放记录" onPlay={(song) => startListening(song, history)} /></section>
         ) : (
           <div>
             <section className="mb-7 sm:mb-9">
@@ -844,6 +950,7 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
                     }}
                   />
                 </label>
+                <MyRoomsAccess showInWorkspace />
                 <button data-guide="home-join" type="button" onClick={() => void openRoomDialog('join')} className="om-product-home-surface inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 text-xs font-medium">
                   <LogIn size={15} aria-hidden="true" /> 加入房间
                 </button>
@@ -1019,20 +1126,115 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
           </div>
         )}
       </main>
-      {!embedded && <footer className="om-workspace-dock" aria-label="播放器">
-        <div className="om-dock-track"><span><Disc3 size={22} aria-hidden="true" /></span><span><strong>暂无播放</strong><small>自己听</small></span></div>
-        <div className="om-dock-controls">
-          <button type="button" disabled aria-label="上一首"><SkipBack size={17} aria-hidden="true" /></button>
-          <button type="button" className="om-dock-play" aria-label="打开独听播放器" onClick={() => void startListening()}><Play size={18} aria-hidden="true" /></button>
-          <button type="button" disabled aria-label="下一首"><SkipForward size={17} aria-hidden="true" /></button>
-        </div>
-        <button type="button" className="om-dock-queue" onClick={() => void startListening()} aria-label="打开播放队列"><ListOrdered size={19} aria-hidden="true" /></button>
+      {!embedded && <PersonalPlayerDock player={player} onStart={findMusic} onExpand={() => setImmersive(true)} onQueue={() => setQueueOpen(true)} onPersonalFm={() => {
+        if (accountId) setFmOpen(true);
+        else window.dispatchEvent(new Event('openmusic:account-auth-required'));
+      }} onPlaylistRoaming={() => selectView('playlists')}>
         <ListeningNavigation view={view} onSelect={selectView} mobile />
-      </footer>}
+      </PersonalPlayerDock>}
+
+      {categoryOpen && (
+        <Modal title="整理收藏分类" onClose={() => { if (!categorySaving) setCategoryOpen(false); }}>
+          <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void saveCategory(); }}>
+            <label className="grid gap-1 text-sm">收藏歌曲
+              <select className="om-workspace-search" aria-label="收藏歌曲" value={categorySongKey} onChange={(event) => {
+                const next = favorites.find((song) => songKey(song) === event.target.value);
+                setCategorySongKey(event.target.value);
+                setCategoryTarget(next?.category || '');
+              }}>
+                <option value="">只新建分类</option>
+                {favorites.map((song) => <option key={songKey(song)} value={songKey(song)}>{song.name} · {song.artist}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm">移到已有分类
+              <select className="om-workspace-search" aria-label="移到已有分类" value={categoryTarget} onChange={(event) => setCategoryTarget(event.target.value)} disabled={!categorySongKey || Boolean(newCategory.trim())}>
+                <option value="">未分类</option>
+                {categories.map((name) => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm">或新建分类
+              <input className="om-workspace-search" aria-label="新分类名称" maxLength={30} value={newCategory} onChange={(event) => setNewCategory(event.target.value)} />
+            </label>
+            {categoryError && <p className="text-sm text-[var(--product-accent)]" role="alert">{categoryError}</p>}
+            <button type="submit" className="om-workspace-primary" disabled={categorySaving || (!categorySongKey && !newCategory.trim())}>保存分类</button>
+          </form>
+        </Modal>
+      )}
+
+      {inviteOpen && (
+        <Modal title="邀请一起听" onClose={() => { if (!inviteStarting) setInviteOpen(false); }}>
+          <p className="mb-3 text-sm text-[var(--product-muted)]">
+            {player.current ? '好友加入后，会从这首歌的当前进度开始听。' : '好友加入后，可以一起点歌、播放和聊天。'}
+          </p>
+          {player.current && <div className="om-workspace-panel flex items-center justify-between gap-3">
+            <div className="min-w-0"><strong className="block truncate">{player.current.name}</strong><span className="block truncate text-sm text-[var(--product-muted)]">{player.current.artist}</span></div>
+            <time className="shrink-0 text-sm tabular-nums">{formatDuration(player.position)}</time>
+          </div>}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" className="om-workspace-primary" disabled={inviteStarting} onClick={() => { void startTogether(); }}>{inviteStarting ? '正在创建…' : '生成邀请链接'}</button>
+            <button type="button" className="om-product-more" disabled={inviteStarting} onClick={() => { setInviteOpen(false); selectView('lobby'); }}>房间大厅</button>
+          </div>
+        </Modal>
+      )}
+
+      {fmOpen && (
+        <Modal title="私人漫游" onClose={() => setFmOpen(false)}>
+          <form className="grid gap-3" onSubmit={(event) => {
+            event.preventDefault();
+            setFmOpen(false);
+            void player.loadRoaming({ source: fmSource, mode: fmMode });
+          }}>
+            <select className="om-workspace-search" aria-label="漫游音源" value={fmSource} onChange={(event) => { setFmSource(event.target.value as MusicSource); setFmMode(DEFAULT_FM_MODE); }}>
+              {(['netease', 'tencent', 'kugou', 'qishui'] as const).map((source) => <option key={source} value={source}>{getFmSourceLabel(source)}</option>)}
+            </select>
+            <select className="om-workspace-search" aria-label="漫游模式" value={fmMode} onChange={(event) => setFmMode(event.target.value)}>
+              {getFmModeOptions(fmSource).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+            <button className="om-workspace-primary" type="submit">开始漫游</button>
+          </form>
+        </Modal>
+      )}
+
+      {queueOpen && (
+        <Modal title="播放队列" onClose={() => setQueueOpen(false)}>
+          {player.roaming && <button type="button" className="om-workspace-primary mb-3" onClick={() => { setQueueOpen(false); setFmOpen(true); }}>设置私人漫游</button>}
+          {player.current && (
+            <button type="button" className="om-workspace-primary mb-3" disabled={favoriteSaving} onClick={() => { void saveCurrentFavorite(); }}>
+              {isFavorite(player.current) ? '取消收藏当前歌曲' : '收藏当前歌曲'}
+            </button>
+          )}
+          <ListeningTrackRows songs={player.songs} empty="搜索或选择一首歌曲开始播放" onPlay={(song) => { void player.play(song); }} />
+        </Modal>
+      )}
+
+      {immersive && player.current && (
+        <div className="om-personal-immersive" role="dialog" aria-modal="true" aria-label="沉浸播放器" onKeyDown={(event) => { if (event.key === 'Escape') setImmersive(false); }}>
+          <Suspense fallback={<MusicLoading label="正在加载沉浸播放" inline />}>
+            <ListeningScene scene={scene === 'original' ? 'aurora' : scene} song={player.current} time={player.position} />
+          </Suspense>
+          <div className="om-personal-scene-header">
+            <button type="button" autoFocus onClick={() => setImmersive(false)}>退出沉浸</button>
+            <select aria-label="沉浸背景" value={scene === 'original' ? 'aurora' : scene} onChange={(event) => {
+              const next = event.target.value as ImmersiveScene;
+              setScene(next);
+              writeImmersiveScene(next);
+            }}>
+              {IMMERSIVE_SCENES.filter((item) => item.id !== 'original').map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </div>
+          <div className="om-personal-scene-controls">
+            <button type="button" aria-label={player.playing ? '暂停播放' : '继续播放'} onClick={() => { void player.toggle(); }}>
+              {player.playing ? <Pause size={18} aria-hidden="true" /> : <Play size={18} aria-hidden="true" />}
+              <span>{player.playing ? '暂停' : '播放'}</span>
+            </button>
+            <input aria-label="沉浸播放进度" type="range" min="0" max={player.duration || 0} value={Math.min(player.position, player.duration)} step="0.1" disabled={!player.duration} onChange={(event) => player.seek(Number(event.target.value))} />
+          </div>
+        </div>
+      )}
 
       {/* 弹窗: 创建房间 */}
       {showCreate && (
-        <Modal title={quickCreate ? '发起一起听' : '创建新房间'} onClose={() => { setShowCreate(false); setCreateRoomName(''); setCreatePassword(''); setModalError(''); }}>
+        <Modal title="创建新房间" onClose={() => { setShowCreate(false); setCreateRoomName(''); setCreatePassword(''); setModalError(''); }}>
           <form
             className="space-y-5"
             autoComplete="off"
@@ -1195,7 +1397,7 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
       )}
 
       {!embedded && <Suspense fallback={null}>
-        <UserGuideTour scope="home" paused={siteAnnouncementOpen || accountPanelOpen || contributionOpen || showCreate || showJoin} delayMs={1000} />
+        <UserGuideTour scope="home" paused={siteAnnouncementOpen || accountPanelOpen || contributionOpen || showCreate || showJoin || inviteOpen || immersive || queueOpen || categoryOpen} delayMs={1000} />
       </Suspense>}
     </div>
   );

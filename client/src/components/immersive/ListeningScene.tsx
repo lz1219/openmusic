@@ -5,12 +5,13 @@ import { useSmoothPlaybackTime } from '../../hooks/useSmoothPlaybackTime';
 import { filterDisplayLyrics, LYRIC_SYNC_LEAD_SEC } from '../../lib/lyricLookup';
 import { findActiveLyricIndex } from '../../lib/lyricActiveIndex';
 import type { ImmersiveScene } from '../../lib/immersiveScene';
-import type { QueueItem } from '../../types';
+import type { Song } from '../../types';
 import SongCover from '../SongCover';
 
-function SceneLyrics({ song }: { song: QueueItem }) {
+type SceneSong = Song & { queueId?: string };
+
+function SceneLyrics({ song, time }: { song: SceneSong; time: number }) {
   const lyrics = filterDisplayLyrics(useTrackLyrics(song));
-  const time = useSmoothPlaybackTime();
   const index = findActiveLyricIndex(lyrics, time + LYRIC_SYNC_LEAD_SEC);
   const current = lyrics[index];
   const upcoming = lyrics[index + 1];
@@ -30,9 +31,14 @@ function SceneLyrics({ song }: { song: QueueItem }) {
   );
 }
 
-export default function ListeningScene({ scene, song }: {
+function RoomSceneLyrics({ song }: { song: SceneSong }) {
+  return <SceneLyrics song={song} time={useSmoothPlaybackTime()} />;
+}
+
+export default function ListeningScene({ scene, song, time }: {
   scene: Exclude<ImmersiveScene, 'original'>;
-  song: QueueItem | null | undefined;
+  song: SceneSong | null | undefined;
+  time?: number;
 }) {
   return (
     <section className="om-listening-scene" data-immersive-scene={scene} aria-label="沉浸播放">
@@ -42,7 +48,9 @@ export default function ListeningScene({ scene, song }: {
       <div className="om-scene-content">
         <h1>{song?.name || '等待播放'}</h1>
         {song?.artist && <p className="om-scene-artist">{song.artist}</p>}
-        {song && <SceneLyrics key={getTrackKey(song)} song={song} />}
+        {song && (time === undefined
+          ? <RoomSceneLyrics key={getTrackKey(song)} song={song} />
+          : <SceneLyrics key={getTrackKey(song)} song={song} time={time} />)}
       </div>
     </section>
   );

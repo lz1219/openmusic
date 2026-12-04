@@ -16,12 +16,14 @@ function loadPlaylists(storageKey: string): Playlist[] {
   return [];
 }
 
-export default function ListeningPlaylists({ accountId, favorites, onLogin, onPlay, onPlayAll }: {
+export default function ListeningPlaylists({ accountId, favorites, onLogin, onPlay, onPlayAll, onRoam, showHeading = true }: {
   accountId: string | null;
   favorites: Song[];
   onLogin: () => void;
   onPlay: (song: Song) => void;
   onPlayAll: (songs: Song[]) => void;
+  onRoam?: (songs: Song[]) => void;
+  showHeading?: boolean;
 }) {
   const storageKey = `openmusic:my-playlists:v1:${accountId}`;
   const [items, setItems] = useState(() => accountId ? loadPlaylists(storageKey) : []);
@@ -75,7 +77,7 @@ export default function ListeningPlaylists({ accountId, favorites, onLogin, onPl
 
   if (!accountId) return (
     <>
-      <div className="om-workspace-heading"><h1>我的歌单</h1></div>
+      {showHeading && <div className="om-workspace-heading"><h1>我的歌单</h1></div>}
       <section className="om-workspace-panel">
         <p className="om-workspace-placeholder">登录后可以新建和导入歌单</p>
         <button type="button" className="om-workspace-primary" onClick={onLogin}>登录 / 注册</button>
@@ -85,11 +87,11 @@ export default function ListeningPlaylists({ accountId, favorites, onLogin, onPl
 
   return (
     <>
-      <div className="om-workspace-heading">
-        <h1>我的歌单</h1>
+      <div className={showHeading ? 'om-workspace-heading' : 'mb-3'}>
+        {showHeading && <h1>我的歌单</h1>}
         <div className="flex flex-wrap gap-2">
           <button className="om-workspace-primary" type="button" onClick={() => setCreating((value) => !value)}><Plus size={16} aria-hidden="true" /> 新建歌单</button>
-          <button className="om-workspace-primary" type="button" onClick={() => setImportOpen(true)}><Import size={16} aria-hidden="true" /> 导入歌单</button>
+          <button className="om-product-more" type="button" onClick={() => setImportOpen(true)}><Import size={16} aria-hidden="true" /> 导入歌单</button>
         </div>
       </div>
       {creating && (
@@ -107,6 +109,7 @@ export default function ListeningPlaylists({ accountId, favorites, onLogin, onPl
           <div className="om-workspace-panel-heading"><h2>{playlist.name}</h2><button type="button" onClick={() => setSelected(null)}>返回歌单</button></div>
           <div className="flex flex-wrap items-center gap-2 py-2">
             <button className="om-workspace-primary" type="button" disabled={!playlist.songs.length} onClick={() => onPlayAll(playlist.songs)}>播放全部</button>
+            {onRoam && <button className="om-workspace-primary" type="button" disabled={!playlist.songs.length} onClick={() => onRoam(playlist.songs)}>歌单漫游</button>}
             <label className="min-w-0">
               <span className="sr-only">从收藏添加歌曲</span>
               <select

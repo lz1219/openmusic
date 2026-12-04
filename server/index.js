@@ -18,6 +18,7 @@ import {
 } from './mediaProxy.js';
 import { formatMetingFetchError } from './metingFetch.js';
 import { fetchMeting } from './metingFetch.js';
+import { fetchMetingFmSongs } from './metingFm.js';
 import {
   fetchMetingApi,
   isMetingApiHostname,
@@ -1664,6 +1665,30 @@ app.get('/api/music-account-contribution/shared', async (req, res) => {
   const result = await fetchMusicContributions(Math.min(Number(req.query.limit) || 20, 50));
   if (!result.ok) return res.status(result.status || 502).json({ success: false, code: result.code, error: result.error || '共享记录暂时不可用' });
   return res.json({ success: true, data: result.data });
+});
+
+app.post('/api/music/personal-fm', async (req, res) => {
+  const account = await requireAccountSession(req, res);
+  if (!account) return;
+  const { source, mode, excludeIds, currentSongId } = req.body || {};
+  const config = getRuntimeConfig();
+  if (!VALID_SOURCES.has(source) || !isMusicSourceEnabled(source, config.musicSourcesEnabled)) {
+    return res.status(400).json({ error: '漫游音源不可用' });
+  }
+  const rate = await distributedSocketRateLimiter.consume({ scope: 'http:personal-fm', principal: account.id, windowMs: 60_000, max: 10 });
+  if (!rate.allowed) return res.status(rate.unavailable ? 503 : 429).json({ error: '漫游请求暂时繁忙，请稍后重试' });
+  try {
+    const songs = await fetchMetingFmSongs(limitText(mode, 32), {
+      accountScope: account.id,
+      source,
+      ephemeralCookie: await accountMusic.getPlaybackCredential(account.id, source),
+      excludeIds: Array.isArray(excludeIds) ? excludeIds.slice(0, 40).map((id) => limitText(id, 128)).filter(Boolean) : [],
+      currentSongId: limitText(currentSongId, 128),
+    });
+    res.json({ songs: filterSongPayloadByArtist(songs, config.blockedArtistKeywords) });
+  } catch {
+    res.status(502).json({ error: '暂时无法加载私人漫游，请重试' });
+  }
 });
 
 app.get('/api/music/hot', async (req, res) => {
@@ -4127,12 +4152,18 @@ app.post('/api/rooms', async (req, res) => {
   const password = req.body?.password;
   const personal = req.body?.personal === true;
   const quickFrom = req.body?.quickFrom;
+  const quickPlayback = req.body?.quickPlayback;
   if (quickFrom !== undefined && (personal || typeof quickFrom !== 'string' || !/^[A-Z0-9]{6}$/.test(quickFrom) || typeof password !== 'string' || !password.trim())) {
     return res.status(400).json({ error: '共听邀请需要有效的独听房间及房间密码', code: 'QUICK_INVITE_INVALID' });
   }
+  if (quickPlayback !== undefined && (personal || quickFrom !== undefined || !quickPlayback || typeof quickPlayback !== 'object'
+    || typeof password !== 'string' || !password.trim() || !Number.isFinite(quickPlayback.position)
+    || quickPlayback.position < 0 || quickPlayback.position > 86400 || typeof quickPlayback.playing !== 'boolean')) {
+    return res.status(400).json({ error: '共听邀请的播放信息无效', code: 'QUICK_INVITE_INVALID' });
+  }
   const account = await resolveAccountFromRequest(req);
-  if ((personal || quickFrom) && !account) {
-    return res.status(401).json({ error: '请先登录账户，再开始独听', code: 'ACCOUNT_AUTH_REQUIRED' });
+  if ((personal || quickFrom || quickPlayback) && !account) {
+    return res.status(401).json({ error: '请先登录账户', code: 'ACCOUNT_AUTH_REQUIRED' });
   }
   const musicOwner = account || await resolveAnonymousAccount(req);
   if (!musicOwner) return res.status(401).json({ error: '请先登录账户', code: 'ACCOUNT_AUTH_REQUIRED' });
@@ -4143,9 +4174,24 @@ app.post('/api/rooms', async (req, res) => {
     return res.status(401).json({ error: '会话未就绪，请刷新页面后重试' });
   }
 
-  const quickSource = quickFrom ? getRoomInternal(quickFrom) : null;
+  let quickSource = quickFrom ? getRoomInternal(quickFrom) : null;
   if (quickFrom && (!quickSource?.personal || quickSource.ownerAccountId !== account.id || quickSource.creatorId !== creatorId)) {
     return res.status(404).json({ error: '独听房间不存在', code: 'QUICK_SOURCE_NOT_FOUND' });
+  }
+  if (quickPlayback) {
+    const clean = quickPlayback.song === null ? { song: null } : sanitizeClientSong(quickPlayback.song);
+    if (clean.error) return res.status(400).json({ error: clean.error, code: 'QUICK_INVITE_INVALID' });
+    const config = getRuntimeConfig();
+    if (clean.song && (!isMusicSourceEnabled(clean.song.source, config.musicSourcesEnabled)
+      || !filterSongPayloadByArtist([clean.song], config.blockedArtistKeywords).length)) {
+      return res.status(400).json({ error: '当前歌曲无法用于共听', code: 'QUICK_INVITE_INVALID' });
+    }
+    quickSource = {
+      current: clean.song,
+      creatorId,
+      currentTime: quickPlayback.position,
+      isPlaying: quickPlayback.playing,
+    };
   }
 
   if (personal) {
@@ -4368,6 +4414,61 @@ app.delete('/api/account/music-accounts/:platform', async (req, res) => {
   } catch (error) {
     return res.status(error.status || 500).json({ error: error.message || '删除账户会员信息失败', code: error.code || 'ACCOUNT_MUSIC_DELETE_FAILED' });
   }
+});
+
+app.get('/api/account/favorites', async (req, res) => {
+  const identity = requireSessionIdentity(req, res);
+  if (!identity) return;
+  return res.json({ success: true, favorites: await listFavoriteSongs(identity.userId) });
+});
+
+app.get('/api/account/favorites/categories', async (req, res) => {
+  const identity = requireSessionIdentity(req, res);
+  if (!identity) return;
+  return res.json({ success: true, categories: await listFavoriteCategories(identity.userId) });
+});
+
+async function requireFavoriteCategoryWriter(req, res) {
+  const identity = requireSessionIdentity(req, res);
+  if (!identity) return null;
+  const rate = await distributedSocketRateLimiter.consume({ scope: 'http:update-favorite-category', principal: identity.userId, windowMs: 60_000, max: 40 });
+  if (rate.allowed) return identity;
+  res.status(rate.unavailable ? 503 : 429).json({ success: false, error: '收藏分类操作过于频繁，请重试' });
+  return null;
+}
+
+app.post('/api/account/favorites/categories', async (req, res) => {
+  const identity = await requireFavoriteCategoryWriter(req, res);
+  if (!identity) return;
+  const { name } = req.body || {};
+  if (typeof name !== 'string') return res.status(400).json({ success: false, error: '分类名称无效' });
+  const result = await createFavoriteCategory(identity.userId, name);
+  if (result.error) return res.status(400).json({ success: false, error: result.error });
+  return res.json({ success: true, ...result });
+});
+
+app.put('/api/account/favorites/categories', async (req, res) => {
+  const identity = await requireFavoriteCategoryWriter(req, res);
+  if (!identity) return;
+  const { song, category } = req.body || {};
+  const clean = sanitizeFavoriteSongInput(song);
+  if (!clean || typeof category !== 'string') return res.status(400).json({ success: false, error: '收藏分类参数无效' });
+  const result = await setFavoriteCategory(identity.userId, clean, category);
+  if (result.error) return res.status(400).json({ success: false, error: result.error });
+  return res.json({ success: true, ...result });
+});
+
+app.put('/api/account/favorites', async (req, res) => {
+  const identity = requireSessionIdentity(req, res);
+  if (!identity) return;
+  const { song, favorite } = req.body || {};
+  const clean = sanitizeFavoriteSongInput(song);
+  if (!clean || typeof favorite !== 'boolean') return res.status(400).json({ success: false, error: '收藏歌曲数据无效' });
+  const rate = await distributedSocketRateLimiter.consume({ scope: 'http:set-favorite', principal: identity.userId, windowMs: 60_000, max: 40 });
+  if (!rate.allowed) return res.status(rate.unavailable ? 503 : 429).json({ success: false, error: '收藏操作过于频繁，请重试' });
+  const result = await setFavoriteSong(identity.userId, clean, favorite);
+  if (result.error) return res.status(400).json({ success: false, error: result.error });
+  return res.json({ success: true, favorites: result.favorites, favorite: result.favorite });
 });
 
 app.post('/api/account/favorites/sync', async (req, res) => {

@@ -64,6 +64,8 @@ Flyway 升级至 V5 后，将已授权演练的账号 ID 经标准输入传给 `
 
 V6 的隔离写入演练同时启用设备会话与 `WANWAN_MEMBERSHIP_WRITER_ENABLED=1`，配置独立的 `WANWAN_MEMBERSHIP_METING_BASE_URL`、`WANWAN_MEMBERSHIP_METING_TOKEN` 和同一候选凭证密钥。`WANWAN_MEMBERSHIP_SHARING_ENABLED=1` 额外允许建立共享。撤销和删除仍可使用已配置的管理上游。开放操作记录可从 `wanwan.music_membership_operation` 核对。独立确认 Meting 事实后，用 `uv run --locked python -m wanwan.modules.memberships.reconcile <操作 UUID> <succeeded|rejected>` 处理超时或待核对的操作。确认共享成功时附 `--remote-reference` 指定 Meting 池引用。此命令仅记录经核对的结果。
 
+隔离环境可在启用设备会话后设置 `WANWAN_REALTIME_ENABLED=1`，让 Uvicorn 同时服务原 HTTP 路由与 `/socket.io`。Socket.IO 客户端使用同站点设备会话，在连接参数中带上 `SOCKET /socket.io` 对应的 `auth.deviceProof`。当前候选用于连接、签名和会话撤销验证，完整房间流量仍保留在旧 Node。 [房间迁移基线](design/Req-20261206-后端重构/rooms-baseline.md#python-socketio-候选接入)
+
 ### 隔离发码入口
 
 隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。

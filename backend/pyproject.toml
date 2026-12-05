@@ -2,7 +2,17 @@
 name = "wanwan-backend"
 version = "0.1.0"
 requires-python = ">=3.13,<3.14"
-dependencies = ["cryptography", "fastapi", "httpx2", "psycopg[binary,pool]", "pydantic", "redis", "uvicorn"]
+dependencies = [
+    "cryptography",
+    "fastapi",
+    "httpx2",
+    "psycopg[binary,pool]",
+    "pydantic",
+    "python-socketio>=5.19,<6",
+    "redis",
+    "uvicorn",
+    "websockets>=15,<17",
+]
 
 [dependency-groups]
 dev = ["fakeredis[lua]", "pytest", "ruff"]

@@ -33,3 +33,21 @@ Node 基线与候选记录分开。优先复用 `server/roomOwnership.test.js`�
 从仓库外的临时启动器直接复跑，WebSocket 房间 `WQNBVH` 与 polling 房间 `8PXWB7` 再次各通过 10 项，退出码均为 `0`。
 
 主线使用同一启动器独立复跑。WebSocket 与 polling 两轮各通过 10 项，宽限内外的两个重连位置分别约为 13.4 秒和 43.6 秒，版本保持为 2。隔离 Redis 已关闭。
+
+## Python Socket.IO 候选接入
+
+`WANWAN_REALTIME_ENABLED=1` 在候选 FastAPI 挂载 `/socket.io`，使用与现有 Socket.IO 4 客户端兼容的 Python Socket.IO 5 服务。Engine.IO 保留 polling、WebSocket、10 秒 ping 间隔与 60 秒超时。启用必须有 Python 设备会话。携带 Origin 时要求与站点一致，拒绝 `Sec-Fetch-Site: cross-site`；无 Origin 的同源轮询仍须校验 Cookie 和设备证明。候选用客户端 `auth.deviceProof` 校验 `SOCKET /socket.io` 与会话公钥，重复签名由现有 Redis nonce 校验拒绝。房间用户 ID 来自 PostgreSQL 的账号绑定，连接 ID 来自 Socket.IO，事件不能指定身份。 [Socket.IO 版本兼容与 ASGI 接入](https://pypi.org/project/python-socketio/)
+
+每个已注册的业务事件重新校验访问凭证与当前房间身份。登出、刷新后旧访问凭证或失效账号的事件明确拒绝，客户端重新连接时必须重新签名。首个验收直接用现有 JavaScript 客户端对 Uvicorn 发 WebSocket 和 polling，覆盖会话缺失、错 Origin、重复签名、断开重连、撤销后拒绝和照常访问同一进程的 HTTP。房间存储、聊天和播放事件逐项接入后再跑完整双端行为。
+
+首批已使用锁定的 `python-socketio` 5.19.0、现有 Node Socket.IO 客户端、Uvicorn、独立 Redis 8.0.2 和候选 PostgreSQL 完成两种传输。实测有效连接、轮询无 Origin、缺 Cookie、错 Origin、损坏证明、签名重放、新证明重连获得新连接 ID，以及 HTTP 注销后拒绝旧连接事件与新握手。同进程 `/api/health` 正常。房间持久化与播放、聊天的双端恢复仍属于后续验收。
+
+## 房间状态和进房契约
+
+下一批以 PostgreSQL 保存房间、共享队列、播放基准和可保留的聊天。房主通过 `account.id` 稳定归属。快照与写操作用成员的 `roomUserId` 和 Socket.IO 连接 ID 分别标记账号在房间的身份及当前连接。公开房、受邀房和旧永久房保留各自的可见性。房间密码只存带盐哈希，邀请码不进入公开列表或日志。自己听继续使用个人播放器，只有明确生成邀请或创建房间才写入共享状态。
+
+1. `POST /api/rooms` 验证当前设备会话，接收房间可见性、密码和可选 `quickPlayback`，成功只返回新房间信息。初始播放时间锚和曲目与房间一起提交。随后 `join_room` 才加入 Socket 广播范围并返回同一版本的房间及播放快照，最近可见聊天由查询返回。
+2. Redis 保存有期限的连接映射和成员在线状态。重连用新证明重新入房，保留账号的房间用户 ID 并生成新连接 ID。短线离开使用 30 秒宽限，显式离房立即退出广播范围。旧连接不能继续写队列或聊天。进程重启后从 PostgreSQL 读回当前曲目、进度基准和队列。
+3. 播放、队列及聊天写入先按房间串行修改权威记录，成功提交后再确认和广播。播放时间锚由服务端时钟推进，暂停时固定。快照提供单调版本，重连重新获取完整快照。客户端可收到重复版本，不能用较旧快照覆盖新版本。权限检查使用连接绑定的房间、角色及房规，忽略载荷中的身份字段。已收起房间可继续收听，退出与收起是两个独立动作。
+
+验收复用既有双端夹具。第一步证明私有房密码、独立账号创建和房主归属，以及同一房间重读的初始进度一致。第二步实测 WebSocket 与 polling 的聊天、点歌、广播放序、旧连接越权、30 秒宽限内外重连和进程重启。正式选用 Redis 在线状态前验证访客、暂时离线及跨实例时各自的可见性和版本语义。

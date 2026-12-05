@@ -40,6 +40,7 @@ from wanwan.modules.memberships.setup import (
     MembershipWriteSettings,
     open_membership_writer,
 )
+from wanwan.modules.rooms.realtime import RealtimeDispatcher, RealtimeRooms
 from wanwan.modules.station.api import router as station_router
 from wanwan.modules.station.models import load_snapshot
 from wanwan.modules.station.repository import StationUnavailable, read_selection
@@ -69,6 +70,8 @@ def create_app(
     email_code_settings = (
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
     )
+    realtime_enabled = os.environ.get("WANWAN_REALTIME_ENABLED") == "1"
+    realtime: RealtimeRooms | None = None
     meting_settings = public_meting_settings() if catalog_token else None
     membership_writer = (
         MembershipWriteSettings.from_environment()
@@ -148,6 +151,8 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as resources:
             await resources.enter_async_context(open_storage(application))
+            if realtime is not None:
+                resources.push_async_callback(realtime.server.shutdown)
             if catalog_token:
                 application.state.catalog_snapshot_service = (
                     await resources.enter_async_context(open_catalog())
@@ -180,6 +185,17 @@ def create_app(
         email_code_settings is not None
         and email_code_settings.session_site_key is not None
     )
+    if realtime_enabled:
+        if account_session_endpoint is not None:
+            origin = account_session_endpoint.origin
+        elif configured_sessions and email_code_settings is not None:
+            origin = email_code_settings.origin
+        else:
+            raise ValueError("Realtime rooms require device sessions")
+        realtime = RealtimeRooms(application, origin)
+        application.add_middleware(
+            RealtimeDispatcher, transport=realtime.transport, origin=origin
+        )
     if account_session_endpoint is not None or configured_sessions:
         application.include_router(account_session_router)
     if favorites_endpoint is not None:

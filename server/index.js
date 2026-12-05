@@ -1422,7 +1422,9 @@ async function proxyMetingResponse(metingQuery, res, thumbPx = 0, metingType = '
   }
   if (metingType === 'lrc' && metingQuery.format === 'json') {
     try {
-      const lyrics = normalizeStructuredLyrics(await readStructuredLyricResponse(response));
+      const lyrics = response.normalizedPublicLyrics
+        ? await response.json()
+        : normalizeStructuredLyrics(await readStructuredLyricResponse(response));
       incrementMetric('structured_lyrics_total', { result: 'success', format: lyrics.wordFormat || 'lrc' });
       return res.json(lyrics);
     } catch {
@@ -1442,6 +1444,7 @@ async function proxyMetingResponse(metingQuery, res, thumbPx = 0, metingType = '
   }
 
   if (metingType === 'lrc') {
+    if (response.normalizedPublicLyrics) return res.type('text').send(text);
     const body = await finalizeMetingTextResponse(text, metingType);
     return res.type('text').send(body.url);
   }

@@ -13,12 +13,12 @@ _EMPTY_BODY_HASH = sha256(b"").hexdigest()
 _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
-class MetingSearchUnavailable(RuntimeError):
+class MetingCatalogUnavailable(RuntimeError):
     pass
 
 
 @dataclass(frozen=True)
-class MetingSearchSettings:
+class MetingCatalogSettings:
     base_url: str
     token: str = field(repr=False)
 
@@ -28,18 +28,34 @@ class MetingSearchSettings:
         ).hex()
 
 
-class PublicMetingSearch:
+class PublicMetingCatalog:
     def __init__(
-        self, settings: MetingSearchSettings, client: httpx2.AsyncClient
+        self, settings: MetingCatalogSettings, client: httpx2.AsyncClient
     ) -> None:
         self._settings = settings
         self._client = client
 
     async def search(self, parameters: dict[str, str], account_id: str = "") -> bytes:
+        body = await self._read("search", parameters, account_id)
+        try:
+            rows = json.loads(body.decode("utf-8"), parse_constant=_invalid_constant)
+        except (ValueError, RecursionError) as error:
+            raise MetingCatalogUnavailable("Meting returned invalid JSON") from error
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise MetingCatalogUnavailable("Meting search did not return a song array")
+        return body
+
+    async def lyrics(self, parameters: dict[str, str], account_id: str = "") -> str:
+        body = await self._read("lrc", parameters, account_id)
+        return body.decode("utf-8", errors="replace")
+
+    async def _read(
+        self, operation: str, parameters: dict[str, str], account_id: str
+    ) -> bytes:
         request = httpx2.Request(
             "GET",
             f"{self._settings.base_url}/api",
-            params={"server": "netease", "type": "search", **parameters},
+            params={"server": "netease", "type": operation, **parameters},
         )
         request.headers.update(
             _authorization(request, self._settings.token, account_id)
@@ -55,16 +71,13 @@ class PublicMetingSearch:
                     async for chunk in response.aiter_bytes(chunk_size=65536):
                         body.extend(chunk)
                         if len(body) > _MAX_RESPONSE_BYTES:
-                            raise MetingSearchUnavailable(
+                            raise MetingCatalogUnavailable(
                                 "Meting response exceeds the size limit"
                             )
                 finally:
                     await response.aclose()
-            rows = json.loads(body.decode("utf-8"), parse_constant=_invalid_constant)
-        except (httpx2.HTTPError, ValueError, TimeoutError, RecursionError) as error:
-            raise MetingSearchUnavailable("Meting search is unavailable") from error
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise MetingSearchUnavailable("Meting search did not return a song array")
+        except (httpx2.HTTPError, TimeoutError) as error:
+            raise MetingCatalogUnavailable("Meting catalog is unavailable") from error
         return bytes(body)
 
 

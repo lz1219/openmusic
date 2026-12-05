@@ -1,32 +1,33 @@
+import json
 import re
 from hmac import compare_digest
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from wanwan.infrastructure.providers.meting_search import (
-    MetingSearchUnavailable,
-    PublicMetingSearch,
+from wanwan.infrastructure.providers.meting_catalog import (
+    MetingCatalogUnavailable,
+    PublicMetingCatalog,
+)
+from wanwan.modules.catalog.lyrics import (
+    normalize_plain_lyrics,
+    normalize_structured_lyrics,
 )
 from wanwan.modules.catalog.snapshot import ToplistSnapshotService, ToplistUnavailable
 
 router = APIRouter()
-search_router = APIRouter()
+meting_router = APIRouter()
 
 _ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9_-]{16,64}")
+_LYRIC_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 _PAGING_MINIMUM = {"page": 1, "offset": 0, "limit": 1}
+_NO_STORE = {"Cache-Control": "no-store"}
 
 
-@search_router.get("/internal/catalog/netease-search")
+@meting_router.get("/internal/catalog/netease-search")
 async def netease_search(request: Request) -> Response:
-    headers = {"Cache-Control": "no-store"}
-    if not _authorized(request):
-        return JSONResponse({"error": "需要服务授权"}, status_code=401, headers=headers)
-    proof = request.headers.get("X-Wanwan-Meting-Configuration", "").encode()
-    if not compare_digest(proof, request.app.state.meting_configuration_proof):
-        return JSONResponse(
-            {"error": "音源配置不一致"}, status_code=409, headers=headers
-        )
+    if rejection := _meting_rejection(request):
+        return rejection
 
     params = dict(request.query_params)
     account = request.headers.get("X-Wanwan-Account", "")
@@ -37,15 +38,66 @@ async def netease_search(request: Request) -> Response:
         or (account and not _ACCOUNT_ID.fullmatch(account))
         or not _valid_paging(params)
     ):
-        return JSONResponse({"error": "搜索参数无效"}, status_code=400, headers=headers)
-    service: PublicMetingSearch = request.app.state.meting_search
+        return JSONResponse(
+            {"error": "搜索参数无效"}, status_code=400, headers=_NO_STORE
+        )
+    service: PublicMetingCatalog = request.app.state.meting_catalog
     try:
         body = await service.search(params, account)
-    except MetingSearchUnavailable:
+    except MetingCatalogUnavailable:
         return JSONResponse(
-            {"error": "音源搜索暂不可用"}, status_code=502, headers=headers
+            {"error": "音源搜索暂不可用"}, status_code=502, headers=_NO_STORE
         )
-    return Response(body, media_type="application/json", headers=headers)
+    return Response(body, media_type="application/json", headers=_NO_STORE)
+
+
+@meting_router.get("/internal/catalog/netease-lyrics")
+async def netease_lyrics(request: Request) -> Response:
+    if rejection := _meting_rejection(request):
+        return rejection
+    params = dict(request.query_params)
+    account = request.headers.get("X-Wanwan-Account", "")
+    if (
+        len(params) != len(request.query_params.multi_items())
+        or set(params) - {"id", "format"}
+        or not _LYRIC_ID.fullmatch(params.get("id", ""))
+        or params.get("format") not in (None, "json")
+        or (account and not _ACCOUNT_ID.fullmatch(account))
+    ):
+        return JSONResponse(
+            {"error": "歌词参数无效"}, status_code=400, headers=_NO_STORE
+        )
+    service: PublicMetingCatalog = request.app.state.meting_catalog
+    try:
+        lyrics = await service.lyrics(params, account)
+    except MetingCatalogUnavailable:
+        return JSONResponse(
+            {"error": "音源歌词暂不可用"}, status_code=502, headers=_NO_STORE
+        )
+    if params.get("format") == "json":
+        return Response(
+            json.dumps(normalize_structured_lyrics(lyrics), ensure_ascii=True),
+            media_type="application/json",
+            headers=_NO_STORE,
+        )
+    return Response(
+        normalize_plain_lyrics(lyrics).encode("utf-8", errors="replace"),
+        media_type="text/plain",
+        headers=_NO_STORE,
+    )
+
+
+def _meting_rejection(request: Request) -> JSONResponse | None:
+    if not _authorized(request):
+        return JSONResponse(
+            {"error": "需要服务授权"}, status_code=401, headers=_NO_STORE
+        )
+    proof = request.headers.get("X-Wanwan-Meting-Configuration", "").encode()
+    if not compare_digest(proof, request.app.state.meting_configuration_proof):
+        return JSONResponse(
+            {"error": "音源配置不一致"}, status_code=409, headers=_NO_STORE
+        )
+    return None
 
 
 def _valid_paging(params: dict[str, str]) -> bool:

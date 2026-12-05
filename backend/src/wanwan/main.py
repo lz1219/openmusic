@@ -22,11 +22,11 @@ from wanwan.modules.accounts.email_code_setup import (
 )
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint
 from wanwan.modules.accounts.session_api import router as account_session_router
+from wanwan.modules.catalog.api import meting_router
 from wanwan.modules.catalog.api import router as catalog_router
-from wanwan.modules.catalog.api import search_router
 from wanwan.modules.catalog.setup import (
     open_catalog,
-    open_meting_search,
+    open_meting_catalog,
     public_meting_settings,
 )
 from wanwan.modules.library.api import FavoritesEndpoint
@@ -122,8 +122,8 @@ def create_app(
                     await resources.enter_async_context(open_catalog())
                 )
             if meting_settings is not None:
-                application.state.meting_search = await resources.enter_async_context(
-                    open_meting_search(meting_settings)
+                application.state.meting_catalog = await resources.enter_async_context(
+                    open_meting_catalog(meting_settings)
                 )
             yield
 
@@ -138,7 +138,7 @@ def create_app(
         application.state.meting_configuration_proof = (
             meting_settings.configuration_proof(catalog_token).encode()
         )
-        application.include_router(search_router)
+        application.include_router(meting_router)
     if email_code_endpoint is not None:
         application.state.email_code_endpoint = email_code_endpoint
     if email_code_endpoint is not None or email_code_settings is not None:

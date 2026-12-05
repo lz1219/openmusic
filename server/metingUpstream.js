@@ -429,6 +429,7 @@ function createCachedMetingResponse(snapshot) {
   return {
     ok: snapshot.status >= 200 && snapshot.status < 300,
     status: snapshot.status,
+    normalizedPublicLyrics: snapshot.normalizedPublicLyrics === true,
     headers: { get: (name) => headers[String(name).toLowerCase()] || null },
     text: async () => snapshot.body,
     json: async () => JSON.parse(snapshot.body),
@@ -443,6 +444,7 @@ async function snapshotMetingResponse(response, type = '') {
     body,
     contentType: response.headers?.get?.('content-type') || '',
     location: response.headers?.get?.('location') || '',
+    normalizedPublicLyrics: response.normalizedPublicLyrics === true,
   };
   snapshot.cacheable = isCacheableMetingSnapshot(snapshot, type);
   return snapshot;
@@ -467,7 +469,7 @@ async function requestUpstream(upstream, query, options, timeoutMs) {
   let lastError;
   const built = buildUpstreamRequest(upstream, query);
   if (!built.scoped) {
-    const candidate = await requestSearchCandidate(upstream, query, options, timeoutMs);
+    const candidate = await requestCatalogCandidate(upstream, query, options, timeoutMs);
     if (candidate) return candidate;
   }
   const mergedOptions = {
@@ -513,22 +515,27 @@ async function requestUpstream(upstream, query, options, timeoutMs) {
 }
 
 const SEARCH_CANDIDATE_KEYS = new Set(['server', 'type', 'id', 'page', 'offset', 'limit']);
+const LYRICS_CANDIDATE_KEYS = new Set(['server', 'type', 'id', 'format']);
 
-async function requestSearchCandidate(upstream, query, options, timeoutMs) {
+async function requestCatalogCandidate(upstream, query, options, timeoutMs) {
   const origin = process.env.WANWAN_CATALOG_ORIGIN?.trim();
   const token = process.env.WANWAN_INTERNAL_CATALOG_TOKEN?.trim();
-  if (process.env.WANWAN_METING_SEARCH_CANDIDATE !== '1' || !origin
+  const isLyrics = query.type === 'lrc';
+  const flag = isLyrics ? 'WANWAN_METING_LYRICS_CANDIDATE' : 'WANWAN_METING_SEARCH_CANDIDATE';
+  const keys = isLyrics ? LYRICS_CANDIDATE_KEYS : SEARCH_CANDIDATE_KEYS;
+  const metric = isLyrics ? 'wanwan_meting_lyrics_total' : 'wanwan_meting_search_total';
+  if (process.env[flag] !== '1' || !origin
       || !token || !/^[\x21-\x7e]{32,}$/.test(token)
-      || query.server !== 'netease' || query.type !== 'search'
+      || query.server !== 'netease' || !['search', 'lrc'].includes(query.type)
       || (options.method && options.method.toUpperCase() !== 'GET') || options.body || options.headers
-      || Object.entries(query).some(([key, value]) => !SEARCH_CANDIDATE_KEYS.has(key) || typeof value !== 'string')
-      || getRuntimeConfig().musicApis?.some(api => api.enabled && api.platforms.includes('netease') && api.operations.includes('search'))) {
+      || Object.entries(query).some(([key, value]) => !keys.has(key) || typeof value !== 'string')
+      || getRuntimeConfig().musicApis?.some(api => api.enabled && api.platforms.includes('netease') && api.operations.includes(query.type))) {
     return null;
   }
   try {
     const base = new URL(origin);
     if (!['https:', 'http:'].includes(base.protocol) || base.href !== `${base.origin}/`) return null;
-    const url = new URL('/internal/catalog/netease-search', base);
+    const url = new URL(isLyrics ? '/internal/catalog/netease-lyrics' : '/internal/catalog/netease-search', base);
     for (const [key, value] of Object.entries(query)) {
       if (key !== 'server' && key !== 'type') url.searchParams.set(key, value);
     }
@@ -545,15 +552,17 @@ async function requestSearchCandidate(upstream, query, options, timeoutMs) {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      incrementMetric('wanwan_meting_search_total', { result: 'fallback' });
+      incrementMetric(metric, { result: 'fallback' });
       return null;
     }
     const body = await response.text();
-    if (!Array.isArray(JSON.parse(body))) return null;
-    incrementMetric('wanwan_meting_search_total', { result: 'candidate' });
-    return createCachedMetingResponse({ body, status: 200, contentType: 'application/json' });
+    if (!isLyrics && !Array.isArray(JSON.parse(body))) return null;
+    const contentType = response.headers.get('content-type') || '';
+    if (isLyrics && !contentType.startsWith(query.format === 'json' ? 'application/json' : 'text/plain')) return null;
+    incrementMetric(metric, { result: 'candidate' });
+    return createCachedMetingResponse({ body, status: 200, contentType, normalizedPublicLyrics: isLyrics });
   } catch {
-    incrementMetric('wanwan_meting_search_total', { result: 'fallback' });
+    incrementMetric(metric, { result: 'fallback' });
     return null;
   }
 }

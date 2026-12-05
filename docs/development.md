@@ -54,6 +54,8 @@ V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.impor
 
 联调网易公共搜索时，为 Python 设置 `WANWAN_PUBLIC_METING_BASE_URL` 和 `WANWAN_PUBLIC_METING_TOKEN`，分别与旧 Node 当前启用的 Meting 地址和 API Token 匹配，再为 Node 设置 `WANWAN_METING_SEARCH_CANDIDATE=1`。关闭这个搜索开关可单独回切搜索。匹配校验失败时，Node 自动使用原上游。候选的搜索路由和上游均使用服务间认证。 [公共搜索接入](design/Req-20261206-后端重构/catalog.md#公共-meting-搜索接入顺序)
 
+网易公共歌词复用同一 Python Meting 配置，通过 Node 的 `WANWAN_METING_LYRICS_CANDIDATE=1` 独立启用。普通文本和 `format=json` 走对应的响应格式。歌词开关可单独撤销，房间会员的歌词请求仍走原有私有接口。
+
 ### 隔离发码入口
 
 隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。

@@ -22,6 +22,8 @@ T9 首批选择网易热歌榜 `3778678`。现有客户端使用 `GET /api/music
 
 Python 常规歌词保持旧 `/api/meting` 的文本约定，结构化歌词保留 `version`、`lyric`、`translation`、`romanization`、`wordLyric`、`wordFormat` 和 `source`。支持旧 Meting 的歌词字段别名及外层 `data` 对象。纯文本模式收到带时间戳的 JSON 歌词时，按旧顺序合并原文和翻译。结构化单字段上限按旧服务的 1 Mi UTF-16 单元计算。以固定 LRC、平台逐字歌词、翻译别名、空值和异常 JSON 对比 Node 的输出。真实上游请求、房间会员上下文与授权入口另行接线。
 
+网易公共歌词使用独立的 `WANWAN_METING_LYRICS_CANDIDATE` 开关，复用公共搜索的私网令牌和配置证明。候选只接收歌曲 ID 与可选的 `format=json`，返回已归一化的文本或结构化 JSON。旧代理识别候选的内部分支并原样返回正文，避免二次处理；现有账户和风控门槛、会员私有歌词及自定义接口仍由原分支处理。候选拒绝重定向和超限响应，此时由旧代理保留原有响应规则。
+
 ## 公共 Meting 搜索接入顺序
 
 先接网易公共 `type=search`。Node 继续校验会话与设备、风控、音源开关和房间凭证。房间账号、自定义接口、直接播放以及含未知或重复参数的请求沿用现有路径。候选从已配置上游地址发 `GET /api`，仅构造 `server`、`type`、`id`、`limit`、`page` 和 `offset`，保留显式 `offset` 的优先级。使用服务端 Bearer，并为每次尝试对实际请求路径与查询签发新的断言。不得将浏览器 Cookie、会员 Cookie 或令牌放入公共查询。

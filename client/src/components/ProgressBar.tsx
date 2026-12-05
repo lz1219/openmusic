@@ -104,19 +104,51 @@ function ProgressBar({
   const displayProgress = Math.max(0, Math.min(100, dragProgress ?? progress));
   const draggingActive = dragProgress !== null;
   const scale = displayProgress / 100;
+  const safeDuration = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+  const currentSeconds = scale * safeDuration;
+  const seekDisabled = disabled || safeDuration === 0;
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (seekDisabled) return;
+    let position: number;
+    switch (event.key) {
+      case 'Home':
+        position = 0;
+        break;
+      case 'End':
+        position = safeDuration;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowDown':
+        position = Math.max(0, currentSeconds - 5);
+        break;
+      case 'ArrowRight':
+      case 'ArrowUp':
+        position = Math.min(safeDuration, currentSeconds + 5);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    onSeek(position);
+  };
+  const sliderProps = {
+    role: 'slider',
+    tabIndex: seekDisabled ? -1 : 0,
+    'aria-label': '播放进度',
+    'aria-disabled': seekDisabled,
+    'aria-valuemin': 0,
+    'aria-valuemax': safeDuration,
+    'aria-valuenow': currentSeconds,
+    onPointerDown: handlePointerDown,
+    onKeyDown: handleKeyDown,
+  };
 
   if (variant === 'mineradio') {
-    const safeDuration = Math.max(0, Math.round(duration));
-    const currentSeconds = Math.round((displayProgress / 100) * safeDuration);
     return (
       <div
         ref={barRef}
         className={`mineradio-progress-bar ${draggingActive ? 'is-dragging' : ''} ${disabled ? 'cursor-default' : ''}`}
-        onPointerDown={handlePointerDown}
-        role="slider"
-        aria-valuemin={0}
-        aria-valuemax={safeDuration}
-        aria-valuenow={currentSeconds}
+        {...sliderProps}
       >
         <div className="mineradio-progress-fill" style={{ width: `${displayProgress}%` }} />
         <div className="mineradio-progress-thumb" style={{ left: `${displayProgress}%` }} aria-hidden />
@@ -128,7 +160,7 @@ function ProgressBar({
     <div
       ref={barRef}
       className={`relative rounded-full touch-none select-none before:absolute before:-inset-y-2 before:inset-x-0 before:content-[''] ${showThumb ? 'overflow-visible' : 'overflow-hidden'} ${disabled ? 'cursor-default' : 'cursor-pointer'} ${trackClassName} ${className}`}
-      onPointerDown={handlePointerDown}
+      {...sliderProps}
     >
       <div className="h-full w-full overflow-hidden rounded-full">
         <div

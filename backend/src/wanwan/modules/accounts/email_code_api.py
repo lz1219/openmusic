@@ -97,7 +97,11 @@ class AuthRequestError(RuntimeError):
 
 
 async def read_auth_request(
-    request: Request, origin: str, *, json_required: bool = True
+    request: Request,
+    origin: str,
+    *,
+    json_required: bool = True,
+    max_body_bytes: int = _MAX_BODY_BYTES,
 ) -> tuple[bytes, str]:
     if (
         request.headers.get("origin") != origin
@@ -112,7 +116,7 @@ async def read_auth_request(
 
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > _MAX_BODY_BYTES:
+        if len(body) + len(chunk) > max_body_bytes:
             raise AuthRequestError("REQUEST_TOO_LARGE", "请求内容过大", 413)
         body.extend(chunk)
     try:

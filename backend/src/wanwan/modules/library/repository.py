@@ -5,17 +5,21 @@ from time import time_ns
 from psycopg import Cursor, Error, errors
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool, PoolTimeout, TooManyRequests
+from pydantic import ValidationError
 
 from wanwan.modules.library.models import (
     FavoriteKey,
     FavoriteTrack,
     LegacyFavorites,
+    LegacyFavoriteTrack,
     LibraryError,
     category_name,
 )
 
 _MAX_CATEGORIES = 50
 _MAX_TRACKS = 5000
+
+type FavoriteRows = dict[tuple[str, str], tuple[LegacyFavoriteTrack, str]]
 
 
 class PostgresFavorites:
@@ -48,67 +52,123 @@ class PostgresFavorites:
                     "收藏快照的房间身份与账号不匹配",
                     409,
                 )
-            cursor.execute(
-                "SELECT id, name FROM wanwan.favorite_category WHERE account_id = %s",
-                (account_id,),
+            categories, tracks, _ = self._merge(
+                cursor, account_id, input_names, input_tracks
             )
-            current_categories = {
-                row["name"].lower(): row["id"] for row in cursor.fetchall()
-            }
-            cursor.execute(
-                "SELECT source, source_track_id FROM wanwan.favorite_track WHERE account_id = %s",
-                (account_id,),
-            )
-            current_tracks = {
-                (row["source"], row["source_track_id"]) for row in cursor.fetchall()
-            }
-            new_names = {
-                key: value
-                for key, value in input_names.items()
-                if key not in current_categories
-            }
-            new_tracks = {
-                key: value
-                for key, value in input_tracks.items()
-                if key not in current_tracks
-            }
-            if (
-                len(new_names) + len(current_categories) > _MAX_CATEGORIES
-                or len(new_tracks) + len(current_tracks) > _MAX_TRACKS
-            ):
-                raise LibraryError(
-                    "FAVORITES_IMPORT_LIMIT", "收藏导入将超过账号配额", 409
-                )
+            return categories, tracks
 
-            for key, value in new_names.items():
-                cursor.execute(
-                    "INSERT INTO wanwan.favorite_category (account_id, name) VALUES (%s, %s) RETURNING id",
-                    (account_id, value),
-                )
-                current_categories[key] = cursor.fetchone()["id"]
-            if new_tracks:
-                cursor.executemany(
-                    """
-                    INSERT INTO wanwan.favorite_track (account_id, source, source_track_id, name, artist, album,
-                        pic, duration_ms, favorited_at_ms, category_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    """,
-                    [
-                        (
-                            account_id,
-                            track.source,
-                            track.id,
-                            track.name,
-                            track.artist or "未知歌手",
-                            track.album,
-                            track.pic,
-                            track.duration or None,
-                            track.favorited_at_ms,
-                            current_categories.get(category),
-                        )
-                        for track, category in new_tracks.values()
-                    ],
-                )
-            return len(new_names), len(new_tracks)
+    def sync_browser(
+        self,
+        account_id: str,
+        expected_account_id: str | None,
+        categories: list[str],
+        songs: list[object],
+    ) -> dict:
+        if expected_account_id is not None and expected_account_id != account_id:
+            raise LibraryError("ACCOUNT_CHANGED", "账户已变化，请重新迁移收藏", 409)
+        names = {}
+        for value in categories:
+            if not value.strip():
+                continue
+            name = category_name(value)
+            names.setdefault(name.lower(), name)
+        tracks: FavoriteRows = {}
+        rejected = 0
+        for value in songs:
+            try:
+                track = LegacyFavoriteTrack.model_validate(value, strict=True)
+                category = category_name(track.category, allow_empty=True).lower()
+            except (ValidationError, LibraryError):
+                rejected += 1
+                continue
+            tracks.setdefault((track.source, track.id), (track, category))
+
+        with self._cursor(account_id, write=True) as cursor:
+            _, imported, unknown_categories = self._merge(
+                cursor, account_id, names, tracks
+            )
+            return {
+                "status": "merged",
+                "identitySame": False,
+                "favorites": self._tracks(cursor, account_id),
+                "categories": self._categories(cursor, account_id),
+                "imported": imported,
+                "dropped": rejected + unknown_categories,
+                "maxFavorites": _MAX_TRACKS,
+            }
+
+    @staticmethod
+    def _merge(
+        cursor: Cursor,
+        account_id: str,
+        input_names: dict[str, str],
+        input_tracks: FavoriteRows,
+    ) -> tuple[int, int, int]:
+        cursor.execute(
+            "SELECT id, name FROM wanwan.favorite_category WHERE account_id = %s",
+            (account_id,),
+        )
+        current_categories = {
+            row["name"].lower(): row["id"] for row in cursor.fetchall()
+        }
+        cursor.execute(
+            "SELECT source, source_track_id FROM wanwan.favorite_track WHERE account_id = %s",
+            (account_id,),
+        )
+        current_tracks = {
+            (row["source"], row["source_track_id"]) for row in cursor.fetchall()
+        }
+        new_names = {
+            key: value
+            for key, value in input_names.items()
+            if key not in current_categories
+        }
+        valid_names = current_categories.keys() | new_names.keys()
+        invalid = {
+            key
+            for key, (_, category) in input_tracks.items()
+            if key not in current_tracks and category and category not in valid_names
+        }
+        new_tracks = {
+            key: value
+            for key, value in input_tracks.items()
+            if key not in current_tracks and key not in invalid
+        }
+        if (
+            len(new_names) + len(current_categories) > _MAX_CATEGORIES
+            or len(new_tracks) + len(current_tracks) > _MAX_TRACKS
+        ):
+            raise LibraryError("FAVORITES_IMPORT_LIMIT", "收藏导入将超过账号配额", 409)
+
+        for key, value in new_names.items():
+            cursor.execute(
+                "INSERT INTO wanwan.favorite_category (account_id, name) VALUES (%s, %s) RETURNING id",
+                (account_id, value),
+            )
+            current_categories[key] = cursor.fetchone()["id"]
+        if new_tracks:
+            cursor.executemany(
+                """
+                INSERT INTO wanwan.favorite_track (account_id, source, source_track_id, name, artist, album,
+                    pic, duration_ms, favorited_at_ms, category_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                [
+                    (
+                        account_id,
+                        track.source,
+                        track.id,
+                        track.name,
+                        track.artist or "未知歌手",
+                        track.album,
+                        track.pic,
+                        track.duration or None,
+                        track.favorited_at_ms,
+                        current_categories.get(category),
+                    )
+                    for track, category in new_tracks.values()
+                ],
+            )
+        return len(new_names), len(new_tracks), len(invalid)
 
     def list_tracks(self, account_id: str) -> list[dict]:
         with self._cursor(account_id) as cursor:

@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
@@ -39,6 +40,12 @@ class RenameCategory(BaseModel):
 
 class DeleteCategory(NewCategory):
     keep_songs: bool = Field(default=True, alias="keepSongs", strict=True)
+
+
+class SyncFavorites(BaseModel):
+    account_id: str | None = Field(default=None, alias="accountId", max_length=69)
+    songs: list[Any] = Field(default_factory=list, max_length=1000)
+    categories: list[str] = Field(default_factory=list, max_length=50)
 
 
 @dataclass(frozen=True)
@@ -84,6 +91,19 @@ async def toggle_track(request: Request) -> JSONResponse:
         ToggleFavorite,
         "favorite",
         lambda repo, user, item: repo.set_track(user, item.song, item.favorite),
+    )
+
+
+@router.post("/sync")
+async def sync_favorites(request: Request) -> JSONResponse:
+    return await _write(
+        request,
+        SyncFavorites,
+        "favorite-sync",
+        lambda repo, user, item: repo.sync_browser(
+            user, item.account_id, item.categories, item.songs
+        ),
+        max_body_bytes=4 * 1024 * 1024,
     )
 
 
@@ -134,19 +154,18 @@ async def _write[Payload: BaseModel](
     schema: type[Payload],
     quota: str,
     operation: Callable[[PostgresFavorites, str, Payload], dict],
+    *,
+    max_body_bytes: int | None = None,
 ) -> JSONResponse:
     auth: AccountSessionEndpoint = request.app.state.account_session_endpoint
     endpoint: FavoritesEndpoint = request.app.state.favorites_endpoint
     try:
-        body, _ = await read_auth_request(request, auth.origin)
-        payload = schema.model_validate_json(body)
+        limits = (
+            {"max_body_bytes": max_body_bytes} if max_body_bytes is not None else {}
+        )
+        body, _ = await read_auth_request(request, auth.origin, **limits)
     except AuthRequestError as error:
         return error.response()
-    except ValidationError:
-        return _json(
-            {"success": False, "error": "收藏请求参数无效", "code": "INVALID_REQUEST"},
-            400,
-        )
 
     def apply() -> JSONResponse:
         try:
@@ -163,8 +182,18 @@ async def _write[Payload: BaseModel](
                 )
                 response.headers["Retry-After"] = str(retry)
                 return response
+            payload = schema.model_validate_json(body)
             return _json(
                 {"success": True, **operation(endpoint.repository, account_id, payload)}
+            )
+        except ValidationError:
+            return _json(
+                {
+                    "success": False,
+                    "error": "收藏请求参数无效",
+                    "code": "INVALID_REQUEST",
+                },
+                400,
             )
         except (
             AccountSessionError,

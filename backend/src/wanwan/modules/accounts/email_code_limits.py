@@ -73,7 +73,8 @@ class RedisEmailCodeLimiter:
         raise ValueError("Unknown account quota operation")
 
     def reserve_library(self, account_id: str, operation: str) -> int:
-        return self._reserve(operation, (("account", account_id, 40, 60),))
+        maximum = 10 if operation == "favorite-sync" else 40
+        return self._reserve(operation, (("account", account_id, maximum, 60),))
 
     def _reserve(
         self, operation: str, limits: tuple[tuple[str, str, int, int], ...]

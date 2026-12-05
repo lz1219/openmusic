@@ -1,6 +1,6 @@
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from pathlib import Path
 
@@ -23,7 +23,12 @@ from wanwan.modules.accounts.email_code_setup import (
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint
 from wanwan.modules.accounts.session_api import router as account_session_router
 from wanwan.modules.catalog.api import router as catalog_router
-from wanwan.modules.catalog.setup import open_catalog
+from wanwan.modules.catalog.api import search_router
+from wanwan.modules.catalog.setup import (
+    open_catalog,
+    open_meting_search,
+    public_meting_settings,
+)
 from wanwan.modules.library.api import FavoritesEndpoint
 from wanwan.modules.library.api import router as favorites_router
 from wanwan.modules.library.repository import PostgresFavorites
@@ -54,6 +59,7 @@ def create_app(
     email_code_settings = (
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
     )
+    meting_settings = public_meting_settings() if catalog_token else None
 
     @asynccontextmanager
     async def open_storage(application: FastAPI) -> AsyncIterator[None]:
@@ -109,13 +115,17 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        async with open_storage(application):
+        async with AsyncExitStack() as resources:
+            await resources.enter_async_context(open_storage(application))
             if catalog_token:
-                async with open_catalog() as catalog:
-                    application.state.catalog_snapshot_service = catalog
-                    yield
-            else:
-                yield
+                application.state.catalog_snapshot_service = (
+                    await resources.enter_async_context(open_catalog())
+                )
+            if meting_settings is not None:
+                application.state.meting_search = await resources.enter_async_context(
+                    open_meting_search(meting_settings)
+                )
+            yield
 
     application = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
@@ -124,6 +134,11 @@ def create_app(
     if catalog_token:
         application.state.catalog_authorization = f"Bearer {catalog_token}".encode()
         application.include_router(catalog_router)
+    if meting_settings is not None:
+        application.state.meting_configuration_proof = (
+            meting_settings.configuration_proof(catalog_token).encode()
+        )
+        application.include_router(search_router)
     if email_code_endpoint is not None:
         application.state.email_code_endpoint = email_code_endpoint
     if email_code_endpoint is not None or email_code_settings is not None:

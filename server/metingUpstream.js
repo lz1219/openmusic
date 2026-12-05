@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { fetchMeting, formatMetingFetchError } from './metingFetch.js';
 import { fetchCustomMusicApi } from './customMusicApi.js';
 import { getRuntimeConfig } from './runtimeConfig.js';
@@ -466,6 +466,10 @@ function orderedUpstreams() {
 async function requestUpstream(upstream, query, options, timeoutMs) {
   let lastError;
   const built = buildUpstreamRequest(upstream, query);
+  if (!built.scoped) {
+    const candidate = await requestSearchCandidate(upstream, query, options, timeoutMs);
+    if (candidate) return candidate;
+  }
   const mergedOptions = {
     ...options,
     headers: {
@@ -506,6 +510,52 @@ async function requestUpstream(upstream, query, options, timeoutMs) {
     }
   }
   throw lastError || new Error('音源请求失败');
+}
+
+const SEARCH_CANDIDATE_KEYS = new Set(['server', 'type', 'id', 'page', 'offset', 'limit']);
+
+async function requestSearchCandidate(upstream, query, options, timeoutMs) {
+  const origin = process.env.WANWAN_CATALOG_ORIGIN?.trim();
+  const token = process.env.WANWAN_INTERNAL_CATALOG_TOKEN?.trim();
+  if (process.env.WANWAN_METING_SEARCH_CANDIDATE !== '1' || !origin
+      || !token || !/^[\x21-\x7e]{32,}$/.test(token)
+      || query.server !== 'netease' || query.type !== 'search'
+      || (options.method && options.method.toUpperCase() !== 'GET') || options.body || options.headers
+      || Object.entries(query).some(([key, value]) => !SEARCH_CANDIDATE_KEYS.has(key) || typeof value !== 'string')
+      || getRuntimeConfig().musicApis?.some(api => api.enabled && api.platforms.includes('netease') && api.operations.includes('search'))) {
+    return null;
+  }
+  try {
+    const base = new URL(origin);
+    if (!['https:', 'http:'].includes(base.protocol) || base.href !== `${base.origin}/`) return null;
+    const url = new URL('/internal/catalog/netease-search', base);
+    for (const [key, value] of Object.entries(query)) {
+      if (key !== 'server' && key !== 'type') url.searchParams.set(key, value);
+    }
+    const configurationProof = createHmac('sha256', token).update(`${upstream.base}\n${upstream.auth}`).digest('hex');
+    const accountId = getMetingRequestContext().accountId;
+    const response = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 8_500)),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Wanwan-Meting-Configuration': configurationProof,
+        ...(accountId ? { 'X-Wanwan-Account': accountId } : {}),
+      },
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      incrementMetric('wanwan_meting_search_total', { result: 'fallback' });
+      return null;
+    }
+    const body = await response.text();
+    if (!Array.isArray(JSON.parse(body))) return null;
+    incrementMetric('wanwan_meting_search_total', { result: 'candidate' });
+    return createCachedMetingResponse({ body, status: 200, contentType: 'application/json' });
+  } catch {
+    incrementMetric('wanwan_meting_search_total', { result: 'fallback' });
+    return null;
+  }
 }
 
 function markFailure(upstream, err, query = {}, status = Number(err?.status || 0)) {

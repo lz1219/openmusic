@@ -27,3 +27,5 @@ Python 常规歌词保持旧 `/api/meting` 的文本约定，结构化歌词保�
 先接网易公共 `type=search`。Node 继续校验会话与设备、风控、音源开关和房间凭证。房间账号、自定义接口、直接播放以及含未知或重复参数的请求沿用现有路径。候选从已配置上游地址发 `GET /api`，仅构造 `server`、`type`、`id`、`limit`、`page` 和 `offset`，保留显式 `offset` 的优先级。使用服务端 Bearer，并为每次尝试对实际请求路径与查询签发新的断言。不得将浏览器 Cookie、会员 Cookie 或令牌放入公共查询。
 
 搜索保留 Meting 的裸数组和原始顺序。替代过程继续返回过滤前后的分页信息，由浏览器执行原有去重和排序。验收对比空数组、全被过滤页、重复页、非 JSON、授权失败、超时和同源媒体链接改写。公共歌词可复用同一适配器，以独立功能开关控制切流。共享会员和直接播放仍按各自的授权契约迁移。
+
+候选私网搜索入口是 `GET /internal/catalog/netease-search`。Python 独立配置 `WANWAN_PUBLIC_METING_BASE_URL` 和 `WANWAN_PUBLIC_METING_TOKEN`，前端请求不能选择上游地址。旧 Node 用 `WANWAN_METING_SEARCH_CANDIDATE=1` 开启，仅在候选配置的上游地址与当前调度所选地址一致时采用结果。候选一次返回原始 JSON 数组，保留分页指纹所需的正文和顺序。Node 继续负责现行重试、过滤、可见分页头和媒体链接改写。候选故障、配置不匹配或不支持的请求暂走 Node，对应回退开关在全量迁移后移除。

@@ -20,7 +20,7 @@ from wanwan.modules.accounts.email_code_setup import (
     EmailCodeSettings,
     create_account_endpoints,
 )
-from wanwan.modules.accounts.session_api import AccountSessionEndpoint
+from wanwan.modules.accounts.session_api import AccountSessionEndpoint, bootstrap_router
 from wanwan.modules.accounts.session_api import router as account_session_router
 from wanwan.modules.catalog.api import meting_router
 from wanwan.modules.catalog.api import router as catalog_router
@@ -41,6 +41,7 @@ from wanwan.modules.memberships.setup import (
     open_membership_writer,
 )
 from wanwan.modules.rooms.api import router as rooms_router
+from wanwan.modules.rooms.chat import RoomChat
 from wanwan.modules.rooms.presence import RoomPresence
 from wanwan.modules.rooms.presence_store import RedisRoomPresence
 from wanwan.modules.rooms.realtime import RealtimeDispatcher, RealtimeRooms
@@ -68,6 +69,7 @@ def create_app(
     membership_mutations: MembershipMutations | None = None,
     room_service: RoomService | None = None,
     room_presence: RoomPresence | None = None,
+    room_chat: RoomChat | None = None,
 ) -> FastAPI:
     catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
     if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
@@ -83,6 +85,8 @@ def create_app(
         raise ValueError("Shared rooms require realtime sessions")
     if room_presence is not None and room_service is None:
         raise ValueError("Room presence requires the room service")
+    if room_chat is not None and room_presence is None:
+        raise ValueError("Room chat requires room presence")
     realtime: RealtimeRooms | None = None
     meting_settings = public_meting_settings() if catalog_token else None
     membership_writer = (
@@ -130,11 +134,16 @@ def create_app(
                                 room_repository = RoomRepository(pool)
                                 await run_in_threadpool(room_repository.require_schema)
                                 application.state.room_service = RoomService(
-                                    room_repository, limiter.reserve_room
+                                    room_repository,
+                                    limiter.reserve_room,
+                                    limiter.reserve_room_action,
                                 )
                                 application.state.room_presence = RoomPresence(
                                     RedisRoomPresence(redis), room_repository
                                 )
+                                chat = RoomChat(pool)
+                                await run_in_threadpool(chat.require_schema)
+                                application.state.room_chat = chat
                             if membership_reader or membership_writer is not None:
                                 application.state.membership_repository = (
                                     MembershipRepository(pool)
@@ -218,6 +227,7 @@ def create_app(
         else:
             raise ValueError("Realtime rooms require device sessions")
         realtime = RealtimeRooms(application, origin)
+        application.state.close_room_session = realtime.close_account_session
         application.add_middleware(
             RealtimeDispatcher, transport=realtime.transport, origin=origin
         )
@@ -225,10 +235,13 @@ def create_app(
         application.state.room_service = room_service
     if room_presence is not None:
         application.state.room_presence = room_presence
+    if room_chat is not None:
+        application.state.room_chat = room_chat
     if rooms_enabled or room_service is not None:
         application.include_router(rooms_router)
     if account_session_endpoint is not None or configured_sessions:
         application.include_router(account_session_router)
+        application.include_router(bootstrap_router)
     if favorites_endpoint is not None:
         if account_session_endpoint is None:
             raise ValueError("Favorites require account sessions")

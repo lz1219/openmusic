@@ -176,10 +176,10 @@ export function applyPlaybackState(
   state: PlaybackState,
   timing?: ApplyPlaybackTiming,
 ): boolean {
-  if (state.version < clientState.localVersion) return false;
+  const prev = clientState.server?.roomId === state.roomId ? clientState.server : null;
+  if (prev && state.version < clientState.localVersion) return false;
   const committedAt = timing?.committedAt ?? Date.now();
   const receivedAt = timing?.receivedAt ?? committedAt;
-  const prev = clientState.server;
   const rawBase = deriveBasePositionSec(state, receivedAt, committedAt);
   const seekCommit = Boolean(
     prev

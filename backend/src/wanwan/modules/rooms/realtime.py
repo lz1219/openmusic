@@ -1,6 +1,7 @@
 from asyncio import CancelledError, Event, Lock, Task, create_task, sleep
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from http.cookies import CookieError, SimpleCookie
 from logging import getLogger
 from time import monotonic
@@ -16,6 +17,8 @@ from wanwan.modules.accounts.device_proof import DeviceProofError, verify_device
 from wanwan.modules.accounts.email_auth import EmailAccount, EmailAuthError
 from wanwan.modules.accounts.session_api import ACCESS_COOKIE, AccountSessionEndpoint
 from wanwan.modules.accounts.sessions import AccountSession, AccountSessionError
+from wanwan.modules.rooms.chat import RoomChat
+from wanwan.modules.rooms.event_delivery import RoomEventDelivery, RoomFrames
 from wanwan.modules.rooms.models import JoinRoom, RoomActor, RoomError, now_ms
 from wanwan.modules.rooms.presence import RoomPresence, visible_users
 from wanwan.modules.rooms.presence_store import PresenceConnection
@@ -26,6 +29,18 @@ _AUTH_ERRORS = (AccountSessionError, DeviceProofError, EmailAuthError)
 _LOG = getLogger(__name__)
 _RENEW_INTERVAL_MS = 15_000
 _REAP_BATCH = 32
+_ROOM_COMMANDS = (
+    "add_song",
+    "add_songs",
+    "toggle_play",
+    "seek",
+    "skip_song",
+    "finish_song",
+    "remove_song",
+    "clear_queue",
+    "send_chat",
+    "load_chat_history",
+)
 
 
 @dataclass(frozen=True)
@@ -68,6 +83,8 @@ class RealtimeRooms:
         self.server.on("join_room", self.join_room)
         self.server.on("leave_room", self.leave_room)
         self.server.on("disconnect", self.disconnect)
+        for event in _ROOM_COMMANDS:
+            self.server.on(event, partial(self.room_command, event))
         self._live: dict[str, LiveRoomConnection] = {}
         self._pending: dict[tuple[str, str], PendingDeparture] = {}
         self._presence_packets: dict[
@@ -75,6 +92,7 @@ class RealtimeRooms:
         ] = {}
         self._presence_ready = Event()
         self._tasks: list[Task] = []
+        self._delivery = RoomEventDelivery()
 
     @property
     def _auth(self) -> AccountSessionEndpoint:
@@ -84,12 +102,17 @@ class RealtimeRooms:
     def _presence(self) -> RoomPresence | None:
         return getattr(self._app.state, "room_presence", None)
 
+    @property
+    def _chat(self) -> RoomChat | None:
+        return getattr(self._app.state, "room_chat", None)
+
     def start(self) -> None:
         if self._presence is not None:
             self._tasks = [
                 create_task(self._reap_rooms()),
                 create_task(self._renew_sessions()),
                 create_task(self._send_presence()),
+                create_task(self._delivery.run()),
             ]
 
     async def close(self) -> None:
@@ -227,6 +250,13 @@ class RealtimeRooms:
         group = "room:" + room_id
         previous = self._live.get(sid)
         async with presence.lock(room_id):
+            for pending in tuple(self._pending.values()):
+                if (
+                    pending.live.room_id == room_id
+                    and pending.live.record.user_id == actor.room_user_id
+                    and not pending.grace
+                ):
+                    await self._finish_departure_locked(presence, pending)
             records = await run_in_threadpool(presence.reconcile, room_id)
             await self._unsubscribe_expired(room_id)
             response = await run_in_threadpool(service.join, actor, entry, sid)
@@ -236,16 +266,35 @@ class RealtimeRooms:
                 response = await run_in_threadpool(
                     service.read_snapshot, actor, entry, sid
                 )
+            chat = self._chat
+            not_before = (
+                await run_in_threadpool(chat.visibility_start, room_id)
+                if chat is not None
+                and not any(record.user_id == actor.room_user_id for record in records)
+                else 0
+            )
             state = await self._connected_session(sid)
             await self.server.enter_room(sid, group)
             try:
                 connection, users = await run_in_threadpool(
-                    presence.register, room_id, sid, actor, entry.read_only, records
+                    presence.register,
+                    room_id,
+                    sid,
+                    actor,
+                    entry.read_only,
+                    records,
+                    not_before,
                 )
                 try:
+                    if chat is not None:
+                        history = await run_in_threadpool(
+                            chat.history, room_id, connection.joined_at_ms
+                        )
+                        response["messages"] = history["messages"]
+                        response["chatHasMore"] = history["hasMore"]
                     await run_in_threadpool(self._require_access, identity)
                     await self._connected_session(sid)
-                except AccountSessionError:
+                except (AccountSessionError, RoomError):
                     # Roll back the unacknowledged registration without leaving the old room.
                     if previous is not None and previous.room_id == room_id:
                         await run_in_threadpool(
@@ -253,7 +302,7 @@ class RealtimeRooms:
                         )
                     else:
                         await run_in_threadpool(
-                            presence.depart, room_id, connection, grace=False
+                            presence.store.remove, room_id, connection.sid
                         )
                     raise
             except (RoomError, AccountSessionError):
@@ -271,6 +320,101 @@ class RealtimeRooms:
             response["room"].update(users=users, userCount=len(users))
             self._queue_presence(room_id, users, skip_sid=sid)
         return response
+
+    async def room_command(self, event: str, sid: str, payload: object = None) -> dict:
+        service: RoomService | None = getattr(self._app.state, "room_service", None)
+        presence = self._presence
+        if service is None or presence is None:
+            return {"success": False, "code": "ROOM_NOT_JOINED", "error": "未加入房间"}
+        try:
+            session = await self._connected_session(sid)
+            async with session["room_lock"]:
+                live = self._live.get(sid)
+                if live is None:
+                    raise RoomError("ROOM_NOT_JOINED", "未加入房间", 403)
+                async with presence.lock(live.room_id):
+                    identity = await self.authorized(sid)
+                    actor = RoomActor(
+                        identity.account_id, identity.room_user_id, identity.nickname
+                    )
+                    if live.record.read_only and event != "load_chat_history":
+                        raise RoomError("ROOM_READ_ONLY", "只读成员无法执行此操作", 403)
+                    await run_in_threadpool(
+                        service.check_action_limit, actor.account_id, event
+                    )
+                    await run_in_threadpool(self._require_access, identity)
+                    await self._connected_session(sid)
+                    if (
+                        self._live.get(sid) is not live
+                        or live.record.expires_at_ms <= now_ms()
+                    ):
+                        raise RoomError("ROOM_NOT_JOINED", "未加入房间", 403)
+                    if event == "load_chat_history":
+                        chat = self._chat
+                        if chat is None:
+                            raise RoomError(
+                                "ROOM_CHAT_UNAVAILABLE", "聊天暂不可用", 503
+                            )
+                        return await run_in_threadpool(
+                            chat.history,
+                            live.room_id,
+                            live.record.joined_at_ms,
+                            payload,
+                        )
+                    return await self._commit_command(
+                        event, live, actor, service, payload
+                    )
+        except _AUTH_ERRORS as error:
+            return {"success": False, "code": error.code, "error": "账户会话不可用"}
+        except RoomError as error:
+            failure = {"success": False, "code": error.code, "error": str(error)}
+            if error.retry_after:
+                failure["retryAfterSec"] = error.retry_after
+            return failure
+
+    async def _commit_command(
+        self,
+        event: str,
+        live: LiveRoomConnection,
+        actor: RoomActor,
+        service: RoomService,
+        payload: object,
+    ) -> dict:
+        room_id = live.room_id
+        recipients = self._room_recipients(room_id)
+        with self._delivery.reserve(
+            partial(self._deliver_frames, recipients)
+        ) as publish:
+            if event == "send_chat":
+                chat = self._chat
+                if chat is None:
+                    raise RoomError("ROOM_CHAT_UNAVAILABLE", "聊天暂不可用", 503)
+                message = await run_in_threadpool(
+                    chat.send,
+                    room_id,
+                    actor,
+                    live.record.joined_at_ms,
+                    live.record.read_only,
+                    payload,
+                    delivery_floor_ms=max(
+                        other.record.joined_at_ms for other in recipients.values()
+                    )
+                    if recipients
+                    else live.record.joined_at_ms,
+                )
+                packet = {**message, "roomId": room_id}
+                publish([("chat_message", packet)])
+                return {"success": True, "message": packet}
+            ack, frames = await run_in_threadpool(
+                service.playback_command,
+                room_id,
+                actor,
+                live.record.read_only,
+                event,
+                payload,
+            )
+            publish(frames)
+            return ack
 
     async def leave_room(self, sid: str, _payload: object = None) -> dict:
         try:
@@ -302,6 +446,19 @@ class RealtimeRooms:
             if live is not None:
                 self._schedule_departure(live, grace=True)
 
+    async def close_account_session(self, session_id: str) -> None:
+        for sid, live in tuple(self._live.items()):
+            if live.identity.session_id != session_id:
+                continue
+            async with live.lock:
+                current = self._live.get(sid)
+                if current is None or current.identity.session_id != session_id:
+                    continue
+                del self._live[sid]
+                await self.server.leave_room(sid, "room:" + current.room_id)
+                self._schedule_departure(current, grace=False)
+            await self.server.disconnect(sid)
+
     def _schedule_departure(self, live: LiveRoomConnection, *, grace: bool) -> None:
         key = live.room_id, live.record.sid
         self._pending.setdefault(key, PendingDeparture(live, grace, now_ms()))
@@ -309,34 +466,90 @@ class RealtimeRooms:
     async def _finish_departure(self, pending: PendingDeparture) -> None:
         presence = self._presence
         assert presence is not None
+        async with presence.lock(pending.live.room_id):
+            await self._finish_departure_locked(presence, pending)
+
+    async def _finish_departure_locked(
+        self, presence: RoomPresence, pending: PendingDeparture
+    ) -> None:
         live = pending.live
         key = live.room_id, live.record.sid
-        async with presence.lock(live.room_id):
-            if self._pending.get(key) is not pending:
-                return
-            users = await run_in_threadpool(
-                presence.depart,
-                live.room_id,
-                live.record,
-                grace=pending.grace,
-                departed_at_ms=pending.departed_at_ms,
-            )
-            del self._pending[key]
-            await self._unsubscribe_expired(live.room_id)
-            self._queue_presence(live.room_id, users)
+        if self._pending.get(key) is not pending:
+            return
+        users = await run_in_threadpool(
+            presence.depart,
+            live.room_id,
+            live.record,
+            grace=pending.grace,
+            departed_at_ms=pending.departed_at_ms,
+        )
+        del self._pending[key]
+        await self._unsubscribe_expired(live.room_id)
+        self._queue_presence(live.room_id, users)
 
     def _queue_presence(
         self, room_id: str, users: list[dict], *, skip_sid: str | None = None
     ) -> None:
-        recipients = {
+        self._presence_packets[room_id] = (
+            users,
+            self._room_recipients(room_id, skip_sid),
+        )
+        self._presence_ready.set()
+
+    def _room_recipients(
+        self, room_id: str, skip_sid: str | None = None
+    ) -> dict[str, LiveRoomConnection]:
+        return {
             sid: live
             for sid, _ in self.server.manager.get_participants("/", "room:" + room_id)
             if sid != skip_sid
             and (live := self._live.get(sid)) is not None
             and live.room_id == room_id
         }
-        self._presence_packets[room_id] = users, recipients
-        self._presence_ready.set()
+
+    async def _deliver_frames(
+        self, enrolled: dict[str, LiveRoomConnection], frames: RoomFrames
+    ) -> None:
+        for event, packet in frames:
+            candidates = enrolled
+            quote = None
+            if event == "chat_message":
+                candidates = {
+                    sid: live
+                    for sid, live in enrolled.items()
+                    if live.record.joined_at_ms <= packet["timestamp"]
+                }
+                quote = packet.get("replyTo")
+            if quote is not None:
+                boundary = quote["timestamp"]
+                hidden = {
+                    sid: live
+                    for sid, live in candidates.items()
+                    if live.record.joined_at_ms > boundary
+                }
+                visible = {
+                    sid: live for sid, live in candidates.items() if sid not in hidden
+                }
+                recipients = self._eligible_sids(visible)
+                if recipients:
+                    await self.server.emit(event, packet, to=recipients)
+                recipients = self._eligible_sids(hidden)
+                if recipients:
+                    await self.server.emit(
+                        event, {**packet, "replyTo": None}, to=recipients
+                    )
+                continue
+            recipients = self._eligible_sids(candidates)
+            if recipients:
+                await self.server.emit(event, packet, to=recipients)
+
+    def _eligible_sids(self, enrolled: dict[str, LiveRoomConnection]) -> list[str]:
+        now = now_ms()
+        return [
+            sid
+            for sid, live in enrolled.items()
+            if self._live.get(sid) is live and now < live.record.expires_at_ms
+        ]
 
     async def _send_presence(self) -> None:
         while True:
@@ -344,18 +557,8 @@ class RealtimeRooms:
             while self._presence_packets:
                 room_id = next(iter(self._presence_packets))
                 users, enrolled = self._presence_packets.pop(room_id)
-                now = now_ms()
-                recipients = [
-                    sid
-                    for sid, live in enrolled.items()
-                    if self._live.get(sid) is live and now < live.record.expires_at_ms
-                ]
-                if recipients:
-                    await self.server.emit(
-                        "presence_update",
-                        {"id": room_id, "users": users, "userCount": len(users)},
-                        to=recipients,
-                    )
+                packet = {"id": room_id, "users": users, "userCount": len(users)}
+                await self._deliver_frames(enrolled, [("presence_update", packet)])
             self._presence_ready.clear()
 
     async def _reap_rooms(self) -> None:

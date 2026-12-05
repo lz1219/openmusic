@@ -87,6 +87,15 @@ class RedisEmailCodeLimiter:
             ),
         )
 
+    def reserve_room_action(self, account_id: str, event: str) -> int:
+        if event == "send_chat":
+            scope, maximum = "room-chat", 30
+        elif event == "load_chat_history":
+            scope, maximum = "room-chat-read", 60
+        else:
+            scope, maximum = "room-playback", 90
+        return self._reserve(scope, (("account", account_id, maximum, 60),))
+
     def _reserve(
         self, operation: str, limits: tuple[tuple[str, str, int, int], ...]
     ) -> int:

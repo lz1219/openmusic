@@ -148,6 +148,33 @@ def register(browser: TestClient, codes: dict, email: str, key) -> dict:
     return result.json()
 
 
+def test_bootstrap_returns_only_the_device_account_room_identity(isolated_app) -> None:
+    app, codes = isolated_app
+    path = "/api/session/bootstrap"
+    client = TestClient(app, base_url=ORIGIN, client=("192.0.2.14", 2040))
+    with client:
+        assert client.post(path, headers=HEADERS, json={}).json() == {
+            "authenticated": False,
+            "loginRequired": True,
+        }
+        key = ec.generate_private_key(ec.SECP256R1())
+        result = register(client, codes, "bootstrap@qq.com", key)
+        other_origin = {**HEADERS, "Origin": "https://different.invalid"}
+        assert client.post(path, headers=other_origin, json={}).status_code == 403
+        response = client.post(path, headers=HEADERS, json={"deviceId": "forged"})
+        assert response.json() == {
+            "authenticated": True,
+            "loginRequired": False,
+            "clientId": result["account"]["roomUserId"],
+        }
+        assert response.headers["Cache-Control"] == "no-store, private"
+        assert "Set-Cookie" not in response.headers
+        assert (
+            client.post("/api/auth/logout", headers=HEADERS, json={}).status_code == 200
+        )
+        assert client.post(path, headers=HEADERS, json={}).json()["loginRequired"]
+
+
 def test_two_devices_register_refresh_logout_and_login(isolated_app) -> None:
     app, codes = isolated_app
     key_a = ec.generate_private_key(ec.SECP256R1())

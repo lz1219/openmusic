@@ -34,6 +34,7 @@ from wanwan.modules.accounts.sessions import (
 )
 
 router = APIRouter(prefix="/api/auth")
+bootstrap_router = APIRouter(prefix="/api/session")
 ACCESS_COOKIE = "wanwan_account_access"
 REFRESH_COOKIE = "wanwan_account_refresh"
 _NO_CACHE = {"Cache-Control": "no-store, private", "Vary": "Cookie"}
@@ -100,6 +101,18 @@ class AccountSessionEndpoint:
             pair, profile, self.sessions.now(), 201 if operation == "register" else 200
         )
 
+    def bootstrap(self, request: Request) -> JSONResponse:
+        session = self.sessions.inspect(request.cookies.get(ACCESS_COOKIE, ""))
+        profile = self.find_profile(session.account_id) if session is not None else None
+        if profile is None:
+            return _response({"authenticated": False, "loginRequired": True})
+        client_id = profile.account.room_user_id
+        if not client_id:
+            raise AccountSessionError("ACCOUNT_IDENTITY_MISMATCH", 409)
+        return _response(
+            {"authenticated": True, "loginRequired": False, "clientId": client_id}
+        )
+
     def read_session(self, request: Request) -> JSONResponse:
         session = self.sessions.inspect(request.cookies.get(ACCESS_COOKIE, ""))
         if session is not None:
@@ -158,8 +171,12 @@ class AccountSessionEndpoint:
         return response
 
     def _revoke_cookies(self, request: Request) -> None:
-        self.sessions.revoke(request.cookies.get(ACCESS_COOKIE, ""))
-        self.sessions.revoke(request.cookies.get(REFRESH_COOKIE, ""), refresh=True)
+        revoked_session_ids = set()
+        for cookie, refresh in ((ACCESS_COOKIE, False), (REFRESH_COOKIE, True)):
+            token = request.cookies.get(cookie, "")
+            if self.sessions.revoke(token, refresh=refresh):
+                revoked_session_ids.add(token.partition(".")[0])
+        request.state.revoked_session_ids = revoked_session_ids
 
     def _require_profile(self, account_id: str) -> SessionAccountProfile:
         profile = self.find_profile(account_id)
@@ -238,6 +255,16 @@ def read_session(request: Request) -> JSONResponse:
     return _call(endpoint.read_session, request)
 
 
+@bootstrap_router.post("/bootstrap")
+async def bootstrap(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        await read_auth_request(request, endpoint.origin)
+    except AuthRequestError as error:
+        return error.response()
+    return await run_in_threadpool(_call, endpoint.bootstrap, request)
+
+
 @router.post("/refresh")
 async def refresh(request: Request) -> JSONResponse:
     endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
@@ -257,7 +284,12 @@ async def logout(request: Request) -> JSONResponse:
         await read_auth_request(request, endpoint.origin, json_required=False)
     except AuthRequestError as error:
         return error.response()
-    return await run_in_threadpool(_call, endpoint.logout, request)
+    response = await run_in_threadpool(_call, endpoint.logout, request)
+    close_room_session = getattr(request.app.state, "close_room_session", None)
+    if response.status_code == 200 and close_room_session is not None:
+        for session_id in request.state.revoked_session_ids:
+            await close_room_session(session_id)
+    return response
 
 
 def _call(operation: Callable[..., JSONResponse], *args: object) -> JSONResponse:

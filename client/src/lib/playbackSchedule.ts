@@ -1,7 +1,7 @@
 import type { PlaybackState } from '../types';
 import { useAudioStore } from '../stores/audioStore';
 import { useRoomStore } from '../stores/roomStore';
-import { getSharedAudio } from './audioElement';
+import { getSharedAudio, stopSharedAudio } from './audioElement';
 import { getAudioBoundQueueId } from './audioTrackBinding';
 import { debugLine, debugLog } from './debugTools';
 import {
@@ -23,15 +23,16 @@ let pendingSnapshot: PendingSnapshot | null = null;
 function syncRoomPlaybackFromState(state: PlaybackState) {
   const { room } = useRoomStore.getState();
   if (!room || room.id !== state.roomId) return;
-  if (!room.current || room.current.queueId !== state.trackId) return;
+  if ((room.current?.queueId || '') !== state.trackId) return;
 
   const nextPlaying = state.status === 'playing';
   const nextTime = getPlaybackTime(state);
   // 纯进度漂移只原地同步 currentTime，避免 playback_state 产生新 room 引用触发整页重渲染
-  if (room.isPlaying === nextPlaying) {
+  if (room.current && room.isPlaying === nextPlaying) {
     room.currentTime = nextTime;
     return;
   }
+  if (room.isPlaying === nextPlaying && room.currentTime === nextTime) return;
 
   useRoomStore.getState().setRoom({
     ...room,
@@ -95,6 +96,7 @@ export function commitPlaybackState(
   state: PlaybackState,
   receivedAt = Date.now(),
 ): boolean {
+  if (useRoomStore.getState().room?.id !== state.roomId) return false;
   const committedAt = Date.now();
   if (!applyPlaybackState(state, { receivedAt, committedAt })) return false;
   useAudioStore.getState().setPlaybackVersion(state.version);
@@ -104,7 +106,18 @@ export function commitPlaybackState(
 
 /** 应用服务端播放状态；audio 未 ready 时先入队，避免 currentTime=0 跳秒 */
 export function schedulePlaybackState(state: PlaybackState): void {
+  const room = useRoomStore.getState().room;
+  if (!room || room.id !== state.roomId) return;
   const receivedAt = Date.now();
+  if (!room.current && !state.trackId && state.status === 'paused') {
+    if (commitPlaybackState(state, receivedAt)) {
+      pendingSnapshot = null;
+      stopSharedAudio();
+      useAudioStore.getState().setTrackLoading(false);
+      useAudioStore.getState().setSmoothPlaybackTime(0);
+    }
+    return;
+  }
   if (shouldDropPendingAgainstOptimisticPause(state)) {
     debugLog('playback_state_drop_optimistic_pause', debugLine({
       version: state.version,
@@ -134,6 +147,10 @@ export function schedulePlaybackState(state: PlaybackState): void {
 export function flushPendingPlaybackSnapshot(): boolean {
   if (!pendingSnapshot) return false;
   const { state, receivedAt } = pendingSnapshot;
+  if (useRoomStore.getState().room?.id !== state.roomId) {
+    pendingSnapshot = null;
+    return false;
+  }
   if (shouldDropPendingAgainstOptimisticPause(state)) {
     pendingSnapshot = null;
     return false;

@@ -40,6 +40,7 @@ class RoomPresence:
         actor: RoomActor,
         read_only: bool,
         records: list[PresenceConnection],
+        not_before: int = 0,
     ) -> tuple[PresenceConnection, list[dict]]:
         timestamp = now_ms()
         joined_at = min(
@@ -48,7 +49,7 @@ class RoomPresence:
                 for record in records
                 if record.user_id == actor.room_user_id
             ),
-            default=timestamp,
+            default=max(timestamp, not_before),
         )
         connection = PresenceConnection(
             sid=sid,

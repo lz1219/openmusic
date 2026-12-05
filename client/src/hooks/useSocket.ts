@@ -414,6 +414,17 @@ function applyJoinResponse(session: JoinSession, res: JoinAckResponse) {
   if (!res.success || !res.room) return;
 
   const room = res.roomAi ? { ...res.room, roomAi: res.roomAi } : res.room;
+  const previousRoom = useRoomStore.getState().room;
+  if (previousRoom && previousRoom.id !== room.id) {
+    stopSharedAudio();
+    resetSyncStateMachine();
+    resetPhaseSync();
+    resetDriftController();
+    resetPlaybackScheduling();
+    resetPlaybackStateCache();
+    useAudioStore.getState().setPlaybackVersion(0);
+    useAudioStore.getState().setSmoothPlaybackTime(0);
+  }
 
   // 先写入身份，再应用房间快照（角色只从 room 字段推导，不读 ACK 特权布尔）
   if (res.socketId) {
@@ -846,9 +857,9 @@ export function useSocket() {
       applySharedPlaybackMedia(live, media);
     };
 
-    const onQueueSnapshot = (payload: { queue?: RoomState['queue']; current?: RoomState['current'] }) => {
+    const onQueueSnapshot = (payload: { roomId?: string; queue?: RoomState['queue']; current?: RoomState['current'] }) => {
       const current = useRoomStore.getState().room;
-      if (!current) return;
+      if (!current || (payload.roomId && payload.roomId !== current.id)) return;
       const nextQueue = Array.isArray(payload.queue) ? payload.queue : current.queue;
       const nextCurrent = payload.current === undefined ? current.current : payload.current;
       useRoomStore.getState().setRoom({
@@ -858,7 +869,8 @@ export function useSocket() {
       });
     };
 
-    const onChatMessage = (message: ChatMessage) => {
+    const onChatMessage = (message: ChatMessage & { roomId?: string }) => {
+      if (message.roomId && message.roomId !== useRoomStore.getState().room?.id) return;
       if (message.kind === 'system') {
         useChatSystemToastStore.getState().show(message.text);
         return;

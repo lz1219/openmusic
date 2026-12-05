@@ -26,9 +26,11 @@ class RoomService:
         self,
         repository: RoomRepository,
         reserve: Callable[[str, str | None], int],
+        reserve_action: Callable[[str, str], int] | None = None,
     ) -> None:
         self._repository = repository
         self._reserve = reserve
+        self._reserve_action = reserve_action
         self._password_slots = BoundedSemaphore(_MAX_PASSWORD_WORKERS)
 
     def create(self, account_id: str, room: CreateRoom) -> dict:
@@ -68,9 +70,35 @@ class RoomService:
             self._repository.read(entry.room_id), member, sid, entry.read_only
         )
 
+    def playback_command(
+        self,
+        room_id: str,
+        member: RoomActor,
+        read_only: bool,
+        event: str,
+        payload: object,
+    ) -> tuple[dict, list[tuple[str, dict]]]:
+        ack, row = self._repository.mutate_playback(
+            room_id, member, read_only, event, payload
+        )
+        if row is None:
+            return ack, []
+        queue, playback = _playback_snapshot(row)
+        if event in {"toggle_play", "seek"}:
+            return ack, [("playback_state", playback)]
+        return ack, [("queue_snapshot", queue), ("playback_state", playback)]
+
+    def check_action_limit(self, account_id: str, event: str) -> None:
+        if self._reserve_action is not None:
+            self._require_quota(lambda: self._reserve_action(account_id, event))
+
     def _check_limit(self, account_id: str, room_id: str | None) -> None:
+        self._require_quota(lambda: self._reserve(account_id, room_id))
+
+    @staticmethod
+    def _require_quota(reserve: Callable[[], int]) -> None:
         try:
-            retry = self._reserve(account_id, room_id)
+            retry = reserve()
         except VerificationUnavailable:
             raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
         if retry:
@@ -95,23 +123,7 @@ def _password_key(password: str, salt: bytes) -> bytes:
 def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
     owner = row["owner_room_user_id"]
     room_id = row["id"]
-    playing = row["playing"]
-    now = now_ms()
-    anchor_at = row["anchor_at_ms"]
-    position = row["position_ms"]
-    if playing:
-        position = min(MAX_ROOM_POSITION_MS, position + max(0, now - anchor_at))
-    position_seconds = position / 1000
-    current = row["current_track"]
-    track_id = str(row["current_queue_id"] or "")
-    if current is not None:
-        current = {
-            **current,
-            "queueId": track_id,
-            "requestedBy": row["owner_nickname"],
-            "requestedById": owner,
-            "addedAt": row["created_at_ms"],
-        }
+    queue, playback = _playback_snapshot(row)
     nickname = member.nickname or "听众"
     return {
         "success": True,
@@ -124,10 +136,10 @@ def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
             "autoPromotedAdminIds": [],
             "hasPassword": row["password_digest"] is not None,
             "isLocked": False,
-            "current": current,
-            "queue": [],
-            "isPlaying": playing,
-            "currentTime": position_seconds,
+            "current": queue["current"],
+            "queue": queue["queue"],
+            "isPlaying": row["playing"],
+            "currentTime": playback["positionSec"],
             "playbackRate": 1,
             "playMode": "order",
             "neteaseFmMode": "OFF",
@@ -136,14 +148,45 @@ def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
                     "id": member.room_user_id,
                     "nickname": nickname,
                     "readOnly": read_only,
-                    "joinedAt": now,
+                    "joinedAt": playback["serverNowMs"],
                 }
             ],
             "userCount": 1,
             "jumpRequests": [],
             "skipRequests": [],
         },
-        "playbackState": {
+        "playbackState": playback,
+        "messages": [],
+        "chatHasMore": False,
+        "socketId": member.room_user_id,
+        "connectionId": sid,
+        "accountNickname": member.nickname,
+        "nickname": nickname,
+    }
+
+
+def _playback_snapshot(row: dict) -> tuple[dict, dict]:
+    room_id = row["id"]
+    playing = row["playing"]
+    now = now_ms()
+    anchor_at = row["anchor_at_ms"]
+    position = row["position_ms"]
+    if playing:
+        position = min(MAX_ROOM_POSITION_MS, position + max(0, now - anchor_at))
+    position_seconds = position / 1000
+    current = row["current_track"]
+    track_id = str(row["current_queue_id"] or "")
+    if current is not None:
+        current = {
+            "requestedBy": row["owner_nickname"],
+            "requestedById": row["owner_room_user_id"],
+            "addedAt": row["created_at_ms"],
+            **current,
+            "queueId": track_id,
+        }
+    return (
+        {"roomId": room_id, "current": current, "queue": row.get("queue", [])},
+        {
             "roomId": room_id,
             "version": row["version"],
             "trackId": track_id,
@@ -156,10 +199,4 @@ def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
             "updatedAt": anchor_at,
             "playbackRate": 1,
         },
-        "messages": [],
-        "chatHasMore": False,
-        "socketId": member.room_user_id,
-        "connectionId": sid,
-        "accountNickname": member.nickname,
-        "nickname": nickname,
-    }
+    )

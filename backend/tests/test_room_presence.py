@@ -1,11 +1,13 @@
 import asyncio
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
 from fastapi import FastAPI
 
+from wanwan.modules.accounts.sessions import AccountSessionError
 from wanwan.modules.rooms import presence, realtime
 from wanwan.modules.rooms.models import RoomActor, RoomError
 from wanwan.modules.rooms.presence_store import RedisRoomPresence
@@ -191,5 +193,100 @@ def test_presence_dispatch_does_not_hold_room_lock_or_send_to_expired_sid(monkey
             assert (room_id, "valid") in transport._pending
         finally:
             await transport.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("revoke_before_ack", [False, True])
+def test_room_admission_applies_only_confirmed_chat_memberships(
+    monkeypatch, revoke_before_ack
+):
+    async def exercise():
+        room_id, other_id, sid = "ABC123", "DEF456", "sid"
+        clock = 100_000
+        monkeypatch.setattr(presence, "now_ms", lambda: clock)
+        monkeypatch.setattr(realtime, "now_ms", lambda: clock)
+        playback = RoomPlayback()
+        store = RedisRoomPresence(fakeredis.FakeRedis())
+        app = FastAPI()
+        app.state.room_presence = presence.RoomPresence(store, playback)
+        app.state.room_service = SimpleNamespace(
+            join=lambda *_: {"success": True, "room": {}}
+        )
+        transport = realtime.RealtimeRooms(app, "https://fixture.invalid")
+        identity = realtime.RealtimeIdentity(
+            "acct", "room-user", "session", "token", "听众"
+        )
+        state = {"room_lock": asyncio.Lock()}
+        events = []
+        monkeypatch.setattr(
+            transport, "_connected_session", AsyncMock(return_value=state)
+        )
+        monkeypatch.setattr(transport, "authorized", AsyncMock(return_value=identity))
+        monkeypatch.setattr(transport, "_revalidate", lambda value: value)
+        monkeypatch.setattr(transport.server, "enter_room", AsyncMock())
+        monkeypatch.setattr(transport.server, "leave_room", AsyncMock())
+
+        def final_access(_identity):
+            if revoke_before_ack:
+                raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+
+        monkeypatch.setattr(transport, "_require_access", final_access)
+        app.state.room_chat = SimpleNamespace(
+            visibility_start=lambda key: max(
+                (stamp + 1 for name, stamp in events if name == key), default=0
+            ),
+            history=lambda key, start: {
+                "success": True,
+                "messages": [
+                    stamp for name, stamp in events if name == key and stamp >= start
+                ],
+                "hasMore": False,
+            },
+        )
+        result = await transport.join_room(sid, {"roomId": room_id})
+        if revoke_before_ack:
+            assert result["code"] == "ACCOUNT_SESSION_INVALID"
+            assert not store.list_connections(room_id)
+            assert playback.pauses == []
+            return
+        assert result["success"]
+        assert (await transport.join_room(sid, {"roomId": other_id}))["success"]
+        assert (room_id, sid) in transport._pending
+        clock += 50
+        events.append((room_id, clock))
+        rejoined = await transport.join_room(sid, {"roomId": room_id})
+        assert rejoined["success"]
+        assert rejoined["messages"] == []
+        assert store.list_connections(room_id)[0].joined_at_ms == clock + 1
+        assert (room_id, sid) not in transport._pending
+
+    asyncio.run(exercise())
+
+
+def test_logout_unsubscribes_only_connections_bound_to_the_revoked_session(monkeypatch):
+    async def exercise():
+        transport = realtime.RealtimeRooms(FastAPI(), "https://fixture.invalid")
+        actor = RoomActor("acct", "room-user", "听众")
+        rooms = presence.RoomPresence(
+            RedisRoomPresence(fakeredis.FakeRedis()), RoomPlayback()
+        )
+        for sid, session_id in (("old", "revoked"), ("other-device", "unaffected")):
+            record, _ = rooms.register("ABC123", sid, actor, False, [])
+            identity = realtime.RealtimeIdentity(
+                "acct", "room-user", session_id, "token", "听众"
+            )
+            transport._live[sid] = realtime.LiveRoomConnection(
+                "ABC123", record, asyncio.Lock(), identity
+            )
+        unsubscribe, disconnect = AsyncMock(), AsyncMock()
+        monkeypatch.setattr(transport.server, "leave_room", unsubscribe)
+        monkeypatch.setattr(transport.server, "disconnect", disconnect)
+
+        await transport.close_account_session("revoked")
+        unsubscribe.assert_awaited_once_with("old", "room:ABC123")
+        disconnect.assert_awaited_once_with("old")
+        assert set(transport._live) == {"other-device"}
+        assert not transport._pending["ABC123", "old"].grace
 
     asyncio.run(exercise())

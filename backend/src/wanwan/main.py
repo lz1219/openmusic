@@ -1,0 +1,113 @@
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from functools import partial
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from wanwan.infrastructure.postgres import create_pool
+from wanwan.modules.accounts.email_code_api import (
+    EmailCodeEndpoint,
+)
+from wanwan.modules.accounts.email_code_api import (
+    router as email_code_router,
+)
+from wanwan.modules.accounts.email_code_setup import (
+    EmailCodeSettings,
+    create_email_code_endpoint,
+)
+from wanwan.modules.station.api import router as station_router
+from wanwan.modules.station.models import load_snapshot
+from wanwan.modules.station.repository import StationUnavailable, read_selection
+from wanwan.modules.station.service import (
+    PUBLIC_FRESHNESS_SECONDS,
+    STATION_CACHE_SECONDS,
+    StationSelectionCache,
+)
+from wanwan.settings import get_station_snapshot_path
+
+
+def create_app(
+    snapshot_path: Path | None = None,
+    *,
+    database_url: str | None = None,
+    email_code_endpoint: EmailCodeEndpoint | None = None,
+) -> FastAPI:
+    email_code_settings = (
+        EmailCodeSettings.from_environment() if email_code_endpoint is None else None
+    )
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        connection_string = database_url
+        if connection_string is None and snapshot_path is None:
+            connection_string = os.environ.get("WANWAN_DATABASE_URL")
+        if connection_string:
+            pool = create_pool(connection_string)
+            await run_in_threadpool(pool.open)
+            try:
+                read_from_database = partial(read_selection, pool)
+                cache = StationSelectionCache(read_from_database)
+                await run_in_threadpool(cache.read)
+                application.state.check_station_selection = read_from_database
+                application.state.read_station_selection = cache.read
+                application.state.station_max_age = (
+                    PUBLIC_FRESHNESS_SECONDS - STATION_CACHE_SECONDS
+                )
+                if email_code_settings is not None:
+                    with create_email_code_endpoint(
+                        email_code_settings, pool
+                    ) as endpoint:
+                        application.state.email_code_endpoint = endpoint
+                        yield
+                else:
+                    yield
+            finally:
+                await run_in_threadpool(pool.close)
+            return
+
+        if email_code_settings is not None:
+            raise RuntimeError("WANWAN_DATABASE_URL is required for email codes")
+        path = snapshot_path or get_station_snapshot_path()
+        try:
+            selection = await run_in_threadpool(load_snapshot, path)
+        except (OSError, ValidationError):
+            raise RuntimeError(
+                "Unable to load a valid station selection snapshot"
+            ) from None
+        application.state.read_station_selection = lambda: selection
+        application.state.check_station_selection = (
+            application.state.read_station_selection
+        )
+        application.state.station_max_age = PUBLIC_FRESHNESS_SECONDS
+        yield
+
+    application = FastAPI(
+        lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+    )
+    application.include_router(station_router)
+    if email_code_endpoint is not None:
+        application.state.email_code_endpoint = email_code_endpoint
+    if email_code_endpoint is not None or email_code_settings is not None:
+        application.include_router(email_code_router)
+
+    @application.exception_handler(StationUnavailable)
+    async def station_unavailable(
+        _request: Request, _error: StationUnavailable
+    ) -> JSONResponse:
+        return JSONResponse(
+            {"detail": "选曲暂不可用"},
+            status_code=503,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @application.get("/api/health")
+    def health(request: Request) -> dict[str, bool]:
+        request.app.state.check_station_selection()
+        return {"ok": True}
+
+    return application

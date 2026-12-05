@@ -1,0 +1,49 @@
+# 万万后端开发规范
+
+适用范围为后端重构。全仓规则以 [AGENTS.md](../AGENTS.md) 为准，迁移顺序与验收见[重构设计](design/Req-20261206-后端重构/design.md)。现有 Node 规则直接沿用，Python 工程约定适用于当前隔离候选。
+
+## 现有工程与入口
+
+| 范围 | 修改前先看 |
+|---|---|
+| HTTP、鉴权及事件注册 | [server/index.js](../server/index.js) 与 [server/package.json](../server/package.json)。房间逻辑与持久化见 [roomManager.js](../server/roomManager.js) 和 [roomStorage.js](../server/roomStorage.js) |
+| 代表链路 | 选曲前端请求 `/api/station-selection`，Python 从 [选曲模块](../backend/src/wanwan/modules/station/api.py) 返回结果。隔离基线取自现网 Node 的运行时选曲配置 |
+| 实时客户端 | [useSocket.ts](../client/src/hooks/useSocket.ts) 配置 Socket.IO 连接与设备证明。Web、移动 WebView 和桌面壳沿用站点契约 |
+| CI 与发布 | [现有 CI](../.github/workflows/ci.yml) 按客户端、Node 服务端和 Flutter 运行。生产部署由外层 `openmusic-deploy/README.md` 维护 |
+
+## Python 工程首版
+
+- **目录与依赖方向。** `backend/` 为独立构建根，`src/wanwan/` 为可安装业务包。模块依赖和文件职责以 [Python 后端包结构](design/Req-20261206-后端重构/package-layout.md) 为准。按真实职责创建文件，测试放 `tests/`，以 `test_*.py` 命名。
+- **工具链与编码。** 候选使用 Python 3.13、FastAPI、单进程 ASGI、`uv` 锁定依赖、Ruff 检查及格式化、pytest 验证。使用四空格，函数、变量和模块用 `snake_case`，类用 `PascalCase`。公开处理函数和跨模块接口标注类型，外部结构进入业务层前校验。Linux 容器验证后再写入 CI。
+- **契约与权限。** 迁移前从真实入口记录 HTTP 响应、Socket 事件、确认回调和错误语义。保留设备证明、角色及资源归属判断。若重做客户端，先在设计写入目标契约、受影响入口、服务端与客户端发布顺序以及回退条件。继续服务的调用方按其有效契约验证。上游错误按设计映射，日志记录请求关联信息并脱敏。
+- **数据与并发。** 每类数据明确唯一写入方。Redis 读写必须兼容有效旧键、TTL、数据格式和原子操作。异步处理链用异步 I/O，显式限制外部请求的等待和资源。重试写入前先验证幂等性及部分成功的恢复行为。正式配置、密钥和用户数据禁止进入夹具、日志和 Git。
+- **评审边界。** 局部改动在任务或 PR 写明预期和复现。接口、鉴权、数据归属或部署切换先更新设计与验收项，再提交实现。验证需覆盖正常、失败和相关权限路径，标识夹具、隔离联调与正式验证各自验证到的结果。
+
+业务策略、部署参数和外部适配器分别放在所属模块，由应用入口装配。会随运营或环境变化的值集中定义，支持注入和测试覆盖，默认值只维护一处。后台已有的配置沿用原入口。内部协议细节在出现实际变更需求时才开放成配置。
+
+允许按收益替换技术、框架、依赖与实现。先在对应设计记录需要解决的问题、受影响的契约和数据、取舍及验证方式。影响存量数据或部署时补迁移与回退。开发依赖与运行依赖分开锁定，切换后用现有关键路径验证，保留性能或可靠性改进的实测证据。
+
+本批发现的职责错位、重复状态、无效依赖和不合理的接口，在当前增量调整并回归，评审时核对依赖方向、失败恢复及旧入口影响。确需跨版本的兼容层写明依赖方、存在原因、开始移除的条件和对应任务。每批完成时清理本次替换后失去调用方的路径及配置。
+
+## 验证入口
+
+| 用途 | 目录 | 命令 |
+|---|---|---|
+| Node 服务端基线 | 仓库根 | `npm --prefix server test` |
+| 客户端契约相关回归 | 仓库根 | `npm --prefix client test`，需要打包时运行 `npm --prefix client run build:check` |
+| Python 候选本地验证 | `backend/` | `uv sync --locked`、`uv run --locked ruff check .`、`uv run --locked ruff format --check .`、`uv run --locked python -m pytest` |
+| 设计交付 | 仓库根 | `python .agents/skills/relay-change/scripts/requirements.py --write`，随后运行同脚本 `--check` 和 `--review Req-20261206-后端重构`，再执行 `git diff --check` |
+
+在 `backend/` 启动候选前，将 `WANWAN_STATION_SNAPSHOT` 指向仅含公开选曲响应的 UTF-8 JSON 文件。运行 `uv run --locked uvicorn wanwan.main:create_app --factory --host 127.0.0.1 --port 8080`，通过 `GET /api/health` 与 `GET /api/station-selection` 检查。启动失败时检查快照是否符合[选曲契约](design/Req-20261206-后端重构/design.md#首批选曲验证历史)。
+
+### PostgreSQL 与 Flyway
+
+- 新增表和列时，在同一份迁移加入 `COMMENT ON TABLE` 与 `COMMENT ON COLUMN`。注释写业务含义，时间与数值注明单位，可空字段说明空值语义，敏感字段注明访问边界。历史字段用新增迁移补注释。发布验收从 PostgreSQL 系统目录核对注释覆盖。
+
+从 `backend/` 使用独立 Flyway CLI 执行 `flyway -configFiles=flyway.toml info`、`migrate` 和 `validate`。三个命令均使用同一配置文件。发布环境分别注入 `FLYWAY_URL`（JDBC）、`FLYWAY_USER` 和 `FLYWAY_PASSWORD`。Python 候选使用单独的 `WANWAN_DATABASE_URL`（libpq 连接串），正式部署应走同机私网连接或受控加密通道。
+
+用 `uv run --locked python -m wanwan.modules.station.import_selection <快照路径>` 初始化公开选曲。覆盖不同内容时，按[导入契约](design/Req-20261206-后端重构/replacement.md#v1-导入与读写契约)提供 `--expected-revision`。数据库模式启动时检查已导入数据。公开读采用最多 5 秒进程缓存和 25 秒 HTTP 缓存，取连接和查询都有超时。
+
+### 隔离发码入口
+
+隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。

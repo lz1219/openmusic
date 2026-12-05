@@ -1,0 +1,341 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
+
+from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import Field, ValidationError
+
+from wanwan.infrastructure.providers.turnstile import HumanCheckError
+from wanwan.modules.accounts.device_proof import (
+    DeviceProofError,
+    DevicePublicKey,
+    VerifiedDeviceProof,
+    verify_device_proof,
+)
+from wanwan.modules.accounts.email_auth import (
+    EmailAuthError,
+    EmailAuthService,
+    SessionAccountProfile,
+)
+from wanwan.modules.accounts.email_code_api import (
+    AuthRequestError,
+    EmailCodeInput,
+    read_auth_request,
+)
+from wanwan.modules.accounts.email_verification import VerificationUnavailable
+from wanwan.modules.accounts.passwords import PasswordVerificationBusy
+from wanwan.modules.accounts.sessions import (
+    AccountSession,
+    AccountSessionError,
+    RedisAccountSessions,
+    SessionCredentials,
+)
+
+router = APIRouter(prefix="/api/auth")
+ACCESS_COOKIE = "wanwan_account_access"
+REFRESH_COOKIE = "wanwan_account_refresh"
+_NO_CACHE = {"Cache-Control": "no-store, private", "Vary": "Cookie"}
+_MESSAGES = {
+    "AUTH_INVALID": "邮箱或密码错误",
+    "INVALID_EMAIL": "请输入有效的邮箱地址",
+    "EMAIL_DOMAIN_NOT_ALLOWED": "该邮箱域名暂不支持注册",
+    "INVALID_EMAIL_CODE": "验证码无效或已过期",
+    "INVALID_PASSWORD": "密码长度需为 8–128 位",
+    "EMAIL_ALREADY_REGISTERED": "该邮箱已注册，请直接登录",
+    "ACCOUNT_DEVICE_PROOF_REQUIRED": "设备验证失败，请在当前设备重新登录",
+    "ACCOUNT_DEVICE_CLOCK_SKEW": "设备时间与站点时间相差过大，请同步系统时间",
+    "ACCOUNT_DEVICE_PROOF_REPLAY": "设备证明已使用，请重试",
+    "ACCOUNT_REFRESH_INVALID": "登录已过期，请重新登录",
+    "ACCOUNT_SESSION_INVALID": "登录已过期，请重新登录",
+    "ACCOUNT_RATE_LIMITED": "账户操作过于频繁，请稍后重试",
+    "HUMAN_CHECK_REQUIRED": "请先完成人机校验",
+    "HUMAN_CHECK_FAILED": "人机校验未通过或已过期，请重新验证",
+}
+
+
+class LoginBody(EmailCodeInput):
+    password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class RegisterBody(LoginBody):
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
+
+
+@dataclass(frozen=True)
+class AccountSessionEndpoint:
+    origin: str
+    turnstile_site_key: str
+    auth: EmailAuthService
+    sessions: RedisAccountSessions
+    find_profile: Callable[[str], SessionAccountProfile | None]
+    limit: Callable[[str, str, str], int]
+    verify_challenge: Callable[[str, str], None]
+
+    def login_or_register(
+        self,
+        request: Request,
+        source: str,
+        body: bytes,
+        payload: LoginBody,
+    ) -> JSONResponse:
+        operation: Literal["login", "register"] = (
+            "register" if isinstance(payload, RegisterBody) else "login"
+        )
+        retry = self.limit(operation, source, payload.email.strip().lower())
+        if retry:
+            return _error("ACCOUNT_RATE_LIMITED", 429, retry)
+        proof = self._proof(request, body, "login")
+        self.sessions.reserve_login(proof)
+        self.verify_challenge(payload.turnstile_token, source)
+        if isinstance(payload, RegisterBody):
+            account = self.auth.register(payload.email, payload.password, payload.code)
+        else:
+            account = self.auth.login(payload.email, payload.password)
+        profile = self._require_profile(account.id)
+        self._revoke_cookies(request)
+        pair = self.sessions.issue(account.id, proof.key)
+        return _signed_in(
+            pair, profile, self.sessions.now(), 201 if operation == "register" else 200
+        )
+
+    def read_session(self, request: Request) -> JSONResponse:
+        session = self.sessions.inspect(request.cookies.get(ACCESS_COOKIE, ""))
+        if session is not None:
+            profile = self.find_profile(session.account_id)
+            if profile is not None:
+                return _response(
+                    {
+                        "authenticated": True,
+                        "account": _profile(profile),
+                        "session": _metadata(session, self.sessions.now()),
+                    }
+                )
+        refresh = self.sessions.inspect(
+            request.cookies.get(REFRESH_COOKIE, ""), refresh=True
+        )
+        if refresh is not None and self.find_profile(refresh.account_id) is None:
+            refresh = None
+        return _response(
+            {
+                "authenticated": False,
+                "account": None,
+                "anonymousAllowed": False,
+                "refreshAvailable": refresh is not None,
+                "deviceSessionId": refresh.id if refresh else "",
+                "serverTime": self.sessions.now(),
+            }
+        )
+
+    def refresh(self, request: Request, source: str, body: bytes) -> JSONResponse:
+        retry = self.limit("refresh", source, "")
+        if retry:
+            return _error("ACCOUNT_RATE_LIMITED", 429, retry)
+        token = request.cookies.get(REFRESH_COOKIE, "")
+        session = self.sessions.inspect(token, refresh=True)
+        if session is None:
+            raise AccountSessionError("ACCOUNT_REFRESH_INVALID")
+        proof = self._proof(request, body, session.id, session.key)
+        profile = self._require_profile(session.account_id)
+        pair = self.sessions.rotate(session, token, proof)
+        return _signed_in(pair, profile, self.sessions.now())
+
+    def logout(self, request: Request) -> JSONResponse:
+        self._revoke_cookies(request)
+        response = _response({"ok": True})
+        for name in (ACCESS_COOKIE, REFRESH_COOKIE):
+            response.delete_cookie(name, secure=True, httponly=True, samesite="lax")
+        return response
+
+    def _revoke_cookies(self, request: Request) -> None:
+        self.sessions.revoke(request.cookies.get(ACCESS_COOKIE, ""))
+        self.sessions.revoke(request.cookies.get(REFRESH_COOKIE, ""), refresh=True)
+
+    def _require_profile(self, account_id: str) -> SessionAccountProfile:
+        profile = self.find_profile(account_id)
+        if profile is None:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+        return profile
+
+    def _proof(
+        self,
+        request: Request,
+        body: bytes,
+        sid: str,
+        key: DevicePublicKey | None = None,
+    ) -> VerifiedDeviceProof:
+        try:
+            raw_path = request.scope.get("raw_path")
+            target = (
+                raw_path.decode("ascii") if raw_path is not None else request.url.path
+            )
+            query = request.scope["query_string"]
+            if query:
+                target += "?" + query.decode("ascii")
+        except UnicodeError:
+            raise DeviceProofError() from None
+        return verify_device_proof(
+            request.headers.get("x-openmusic-device", ""),
+            method=request.method,
+            request_target=target,
+            body=body,
+            session_id=sid,
+            now_ms=self.sessions.now(),
+            expected_key=key,
+        )
+
+
+@router.get("/providers")
+def account_providers(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    return _response(
+        {
+            "turnstile": {"enabled": True, "siteKey": endpoint.turnstile_site_key},
+            "github": False,
+            "linuxdo": False,
+            "wechat": False,
+        }
+    )
+
+
+@router.post("/email/register")
+async def register(request: Request) -> JSONResponse:
+    return await _credentials(request, RegisterBody)
+
+
+@router.post("/email/login")
+async def login(request: Request) -> JSONResponse:
+    return await _credentials(request, LoginBody)
+
+
+async def _credentials(request: Request, schema: type[LoginBody]) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        body, source = await read_auth_request(request, endpoint.origin)
+        payload = schema.model_validate_json(body)
+    except AuthRequestError as error:
+        return error.response()
+    except ValidationError:
+        return _error("INVALID_REQUEST", 400)
+    return await run_in_threadpool(
+        _call, endpoint.login_or_register, request, source, body, payload
+    )
+
+
+@router.get("/session")
+def read_session(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    return _call(endpoint.read_session, request)
+
+
+@router.post("/refresh")
+async def refresh(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        body, source = await read_auth_request(
+            request, endpoint.origin, json_required=False
+        )
+    except AuthRequestError as error:
+        return error.response()
+    return await run_in_threadpool(_call, endpoint.refresh, request, source, body)
+
+
+@router.post("/logout")
+async def logout(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        await read_auth_request(request, endpoint.origin, json_required=False)
+    except AuthRequestError as error:
+        return error.response()
+    return await run_in_threadpool(_call, endpoint.logout, request)
+
+
+def _call(operation: Callable[..., JSONResponse], *args: object) -> JSONResponse:
+    try:
+        return operation(*args)
+    except (EmailAuthError, HumanCheckError, AccountSessionError) as error:
+        return _error(error.code, error.status)
+    except DeviceProofError as error:
+        return _error(error.code, 401)
+    except VerificationUnavailable:
+        return _error("REDIS_UNAVAILABLE", 503)
+    except PasswordVerificationBusy:
+        return _error("ACCOUNT_RATE_LIMITED", 429, 1)
+
+
+def _profile(profile: SessionAccountProfile) -> dict:
+    account = profile.account
+    return {
+        "id": account.id,
+        "email": account.email,
+        "emailVerifiedAt": account.email_verified_at_ms,
+        "nickname": account.nickname,
+        "roomUserId": account.room_user_id,
+        "createdAt": account.created_at_ms,
+        "hasPassword": profile.has_password,
+        "identities": list(profile.identities),
+    }
+
+
+def _metadata(session: AccountSession, now: int) -> dict:
+    return {
+        "sessionId": session.id,
+        "deviceKeyId": session.key.key_id,
+        "deviceMigrationRequired": False,
+        "expiresAt": session.access_until_ms,
+        "refreshExpiresAt": session.refresh_until_ms,
+        "serverTime": now,
+    }
+
+
+def _signed_in(
+    pair: SessionCredentials,
+    profile: SessionAccountProfile,
+    now: int,
+    status: int = 200,
+) -> JSONResponse:
+    response = _response(
+        {
+            "ok": True,
+            "account": _profile(profile),
+            "session": _metadata(pair.session, now),
+        },
+        status,
+    )
+    response.set_cookie(
+        ACCESS_COOKIE,
+        pair.access,
+        max_age=max(0, (pair.session.access_until_ms - now + 999) // 1000),
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    response.set_cookie(
+        REFRESH_COOKIE,
+        pair.refresh,
+        max_age=max(0, (pair.session.refresh_until_ms - now + 999) // 1000),
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
+
+
+def _response(payload: dict, status: int = 200) -> JSONResponse:
+    return JSONResponse(payload, status_code=status, headers=_NO_CACHE)
+
+
+def _error(code: str, status: int, retry_after: int = 0) -> JSONResponse:
+    response = _response(
+        {
+            "code": code,
+            "error": _MESSAGES.get(
+                code, "账户服务暂不可用" if status >= 500 else "账户请求无效"
+            ),
+        },
+        status,
+    )
+    if retry_after:
+        response.headers["Retry-After"] = str(retry_after)
+    return response

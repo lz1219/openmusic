@@ -77,32 +77,52 @@ class EmailCodeEndpoint:
 @router.post("/code")
 async def request_email_code(request: Request) -> JSONResponse:
     endpoint: EmailCodeEndpoint = request.app.state.email_code_endpoint
+    try:
+        body, source = await read_auth_request(request, endpoint.origin)
+        payload = EmailCodeInput.model_validate_json(body)
+    except AuthRequestError as error:
+        return error.response()
+    except ValidationError:
+        return _error("INVALID_REQUEST", "验证码请求格式不正确", 400)
+    return await run_in_threadpool(endpoint.send, source, payload)
+
+
+class AuthRequestError(RuntimeError):
+    def __init__(self, code: str, message: str, status: int) -> None:
+        super().__init__(code)
+        self._response = _error(code, message, status)
+
+    def response(self) -> JSONResponse:
+        return self._response
+
+
+async def read_auth_request(
+    request: Request, origin: str, *, json_required: bool = True
+) -> tuple[bytes, str]:
     if (
-        request.headers.get("origin") != endpoint.origin
+        request.headers.get("origin") != origin
         or request.headers.get("x-openmusic-request") != "1"
     ):
-        return _error("AUTH_REQUEST_ORIGIN_DENIED", "请求来源无效", 403)
+        raise AuthRequestError("AUTH_REQUEST_ORIGIN_DENIED", "请求来源无效", 403)
     content_type = (
         request.headers.get("content-type", "").partition(";")[0].strip().lower()
     )
-    if content_type != "application/json":
-        return _error("INVALID_CONTENT_TYPE", "请求必须使用 JSON", 415)
+    if json_required and content_type != "application/json":
+        raise AuthRequestError("INVALID_CONTENT_TYPE", "请求必须使用 JSON", 415)
 
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > _MAX_BODY_BYTES:
-            return _error("REQUEST_TOO_LARGE", "请求内容过大", 413)
+            raise AuthRequestError("REQUEST_TOO_LARGE", "请求内容过大", 413)
         body.extend(chunk)
-    try:
-        payload = EmailCodeInput.model_validate_json(body)
-    except ValidationError:
-        return _error("INVALID_REQUEST", "验证码请求格式不正确", 400)
     try:
         address = ip_address(request.client.host if request.client else "")
     except ValueError:
-        return _error("AUTH_REQUEST_ORIGIN_DENIED", "请求来源无效", 403)
+        raise AuthRequestError(
+            "AUTH_REQUEST_ORIGIN_DENIED", "请求来源无效", 403
+        ) from None
     source = str(getattr(address, "ipv4_mapped", None) or address)
-    return await run_in_threadpool(endpoint.send, source, payload)
+    return bytes(body), source
 
 
 def _error(code: str, message: str, status: int, retry_after: int = 0) -> JSONResponse:

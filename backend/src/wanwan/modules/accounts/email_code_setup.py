@@ -15,6 +15,8 @@ from wanwan.modules.accounts.email_code_api import EmailCodeEndpoint
 from wanwan.modules.accounts.email_code_limits import RedisEmailCodeLimiter
 from wanwan.modules.accounts.email_repository import PostgresEmailAccounts
 from wanwan.modules.accounts.email_verification import EmailVerificationService
+from wanwan.modules.accounts.session_api import AccountSessionEndpoint
+from wanwan.modules.accounts.sessions import RedisAccountSessions
 from wanwan.modules.accounts.verification_repository import RedisVerificationStore
 
 
@@ -25,6 +27,7 @@ class EmailCodeSettings:
     verification_secret: bytes = field(repr=False)
     turnstile_secret: str = field(repr=False)
     smtp: SmtpSettings
+    session_site_key: str | None = None
 
     @classmethod
     def from_environment(cls) -> "EmailCodeSettings | None":
@@ -53,6 +56,11 @@ class EmailCodeSettings:
             redis_url=required("WANWAN_AUTH_REDIS_URL"),
             verification_secret=required("WANWAN_EMAIL_VERIFICATION_SECRET").encode(),
             turnstile_secret=required("WANWAN_TURNSTILE_SECRET"),
+            session_site_key=(
+                required("WANWAN_TURNSTILE_SITE_KEY")
+                if os.environ.get("WANWAN_DEVICE_SESSIONS_ENABLED") == "1"
+                else None
+            ),
             smtp=SmtpSettings(
                 host=required("WANWAN_SMTP_HOST"),
                 port=int(
@@ -76,9 +84,9 @@ def required(name: str) -> str:
 
 
 @contextmanager
-def create_email_code_endpoint(
+def create_account_endpoints(
     settings: EmailCodeSettings, pool: ConnectionPool
-) -> Iterator[EmailCodeEndpoint]:
+) -> Iterator[tuple[EmailCodeEndpoint, AccountSessionEndpoint | None]]:
     with (
         Redis.from_url(
             settings.redis_url,
@@ -98,13 +106,26 @@ def create_email_code_endpoint(
             settings.verification_secret,
             mailer.send_text,
         )
-        accounts = EmailAuthService(PostgresEmailAccounts(pool), verification)
+        repository = PostgresEmailAccounts(pool)
+        accounts = EmailAuthService(repository, verification)
         limiter = RedisEmailCodeLimiter(redis, settings.verification_secret)
         challenge = TurnstileVerifier(
             http_client,
             settings.turnstile_secret,
             urlsplit(settings.origin).hostname or "",
         )
-        yield EmailCodeEndpoint(
+        code = EmailCodeEndpoint(
             settings.origin, limiter.reserve, challenge.verify, accounts.request_code
         )
+        sessions = None
+        if settings.session_site_key is not None:
+            sessions = AccountSessionEndpoint(
+                settings.origin,
+                settings.session_site_key,
+                accounts,
+                RedisAccountSessions(redis),
+                repository.find_profile,
+                limiter.reserve_account,
+                challenge.verify,
+            )
+        yield code, sessions

@@ -46,26 +46,48 @@ class RedisEmailCodeLimiter:
 
     def reserve(self, source: str, email: str) -> int:
         cfg = self._limits
-        try:
-            return int(
-                self._client.eval(
-                    _RESERVE_QUOTA,
-                    2,
-                    self._key("source", source),
-                    self._key("email", email),
-                    cfg.source_requests,
-                    cfg.window_seconds,
-                    cfg.email_requests,
-                    cfg.window_seconds,
-                )
+        return self._reserve(
+            "email-code",
+            (
+                ("source", source, cfg.source_requests, cfg.window_seconds),
+                ("email", email, cfg.email_requests, cfg.window_seconds),
+            ),
+        )
+
+    def reserve_account(self, operation: str, source: str, email: str = "") -> int:
+        if operation == "refresh":
+            return self._reserve("refresh", (("source", source, 30, 60),))
+        if operation == "register":
+            return self._reserve(
+                "register", (("source", source, 5, 600), ("email", email, 3, 600))
             )
+        if operation == "login":
+            return self._reserve(
+                "login",
+                (
+                    ("source", source, 10, 60),
+                    ("email", email, 12, 900),
+                    ("pair", source + "\n" + email, 6, 300),
+                ),
+            )
+        raise ValueError("Unknown account quota operation")
+
+    def _reserve(
+        self, operation: str, limits: tuple[tuple[str, str, int, int], ...]
+    ) -> int:
+        keys = [self._key(operation, kind, value) for kind, value, _, _ in limits]
+        arguments = [
+            number for _, _, count, window in limits for number in (count, window)
+        ]
+        try:
+            return int(self._client.eval(_RESERVE_QUOTA, len(keys), *keys, *arguments))
         except RedisError:
             raise VerificationUnavailable(
                 "Verification limits are unavailable"
             ) from None
 
-    def _key(self, kind: str, value: str) -> str:
+    def _key(self, operation: str, kind: str, value: str) -> str:
         fingerprint = digest(
-            self._secret, f"email-code-limit\n{kind}\n{value}".encode(), "sha256"
+            self._secret, f"{operation}-limit\n{kind}\n{value}".encode(), "sha256"
         ).hex()
-        return f"wanwan:auth:quota:{{email-code}}:{kind}:{fingerprint}"
+        return f"wanwan:auth:quota:{{{operation}}}:{kind}:{fingerprint}"

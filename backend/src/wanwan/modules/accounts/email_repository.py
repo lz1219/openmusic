@@ -8,6 +8,7 @@ from wanwan.modules.accounts.email_auth import (
     EmailAccount,
     EmailAuthError,
     EmailCredential,
+    SessionAccountProfile,
 )
 from wanwan.modules.accounts.passwords import LegacyPassword
 
@@ -15,6 +16,41 @@ from wanwan.modules.accounts.passwords import LegacyPassword
 class PostgresEmailAccounts:
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
+
+    def find_profile(self, account_id: str) -> SessionAccountProfile | None:
+        try:
+            with (
+                self._pool.connection() as connection,
+                connection.cursor(row_factory=dict_row) as cursor,
+            ):
+                cursor.execute(
+                    """
+                    SELECT a.id, a.email, a.email_verified_at_ms, a.nickname, a.room_user_id, a.created_at_ms,
+                           a.password_hash IS NOT NULL AS has_password,
+                           COALESCE((SELECT jsonb_agg(jsonb_build_object('provider', i.provider,
+                              'username', i.username, 'avatarUrl', i.avatar_url, 'linkedAt', i.linked_at_ms)
+                              ORDER BY i.provider) FROM wanwan.account_identity i WHERE i.account_id = a.id), '[]'::jsonb) AS identities
+                    FROM wanwan.account a WHERE a.id = %s AND a.deleted_at_ms IS NULL AND a.email IS NOT NULL
+                    """,
+                    (account_id,),
+                )
+                row = cursor.fetchone()
+        except (Error, PoolTimeout, TooManyRequests):
+            raise EmailAuthError("ACCOUNT_STORAGE_UNAVAILABLE", 503) from None
+        if row is None:
+            return None
+        has_password = row.pop("has_password")
+        identities = tuple(row.pop("identities"))
+        account = EmailAccount(**row)
+        email_identity = {
+            "provider": "email",
+            "username": "",
+            "avatarUrl": "",
+            "linkedAt": account.email_verified_at_ms or account.created_at_ms,
+        }
+        return SessionAccountProfile(
+            account, has_password, (email_identity, *identities)
+        )
 
     def email_exists(self, email: str) -> bool:
         try:

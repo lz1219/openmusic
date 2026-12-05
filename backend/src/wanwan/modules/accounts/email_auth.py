@@ -70,6 +70,13 @@ class EmailCredential:
     password: LegacyPassword | None = field(repr=False)
 
 
+@dataclass(frozen=True)
+class SessionAccountProfile:
+    account: EmailAccount
+    has_password: bool
+    identities: tuple[dict, ...]
+
+
 class EmailAccountStore(Protocol):
     def email_exists(self, email: str) -> bool: ...
     def find_by_email(self, email: str) -> EmailCredential | None: ...

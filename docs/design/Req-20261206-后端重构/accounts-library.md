@@ -117,3 +117,7 @@ sequenceDiagram
 下一增量复用现有 `X-OpenMusic-Device` 的 P-256 签名契约，验证方法、原始路径与查询、原始请求体摘要、时间、nonce 和会话 ID。注册及初次登录使用 `login` 会话标识，成功后将设备公钥绑定到新会话。后续请求使用该会话 ID 和已绑定公钥。nonce 只在同设备和指定会话范围内消费一次，过期和超量均拒绝。接口复用现有前端所需的 `sessionId`、`deviceKeyId`、`expiresAt`、`refreshExpiresAt`、`serverTime`。
 
 Python 会话使用独立 Redis 命名空间，签发、续期和撤销均以同一条会话记录的状态为准。访问和刷新凭证通过 `Secure`、`HttpOnly`、同站 Cookie 传递，服务端只存可查找的摘要。刷新事务同时校验设备和当前凭证，轮换成功后旧刷新凭证无法再次签发。旧 Node Cookie 的过渡通过重新登录或独立桥接设计处理。接入前用两个独立客户端验证身份隔离、错误设备拒绝、nonce 重放、并发刷新、注销和失效后的重新登录。
+
+候选保留现有客户端的只读会话探测。`GET /api/auth/session` 可凭有效访问 Cookie 读取本人资料和会话元数据，凭刷新 Cookie 只拿到续期提示。登录、注册、刷新和后续受保护业务验证设备签名。注销沿用前端现有同源 POST，通过匹配的 Cookie 只撤销该会话。Python 使用 `wanwan_account_access`、`wanwan_account_refresh`，避免候选读取或清理 Node 的凭证。访问默认有效 3 天，刷新绝对有效 30 天；并发刷新仅一个成功，失败响应不覆盖成功请求刚签发的 Cookie。会话签发和续期前从 PostgreSQL 核对账号仍有效。
+
+原始请求目标在 ASGI 中使用未经解码的路径及原查询字符串。登录 nonce 绑定签名中的公钥，使用短期 Redis 键；已签发会话的 nonce 在同槽有界集合内随凭证验证原子消费。不同会话使用独立键，注销同时清理该会话的状态。所有认证响应使用 `no-store`。

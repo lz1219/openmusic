@@ -8,6 +8,8 @@ T9 首批选择网易热歌榜 `3778678`。现有客户端使用 `GET /api/music
 
 快照携带北京时间日期、成功更新时间和新鲜状态。旧快照可展示，客户端须按快照所属日期存储，避免把旧榜写进当天缓存。外部 HTTP 继续按身份走原有私有缓存策略。部署多进程或要求跨重启保留时，再采用现有 Redis 的独立命名空间并验证刷新协调。个人歌单、房间会员上下文、实际播放 URL 和授权响应按所属账号或房间处理。其余公开推荐歌单在确认公共来源、刷新成本和失效规则后逐个接入。
 
+候选私网路由为 `GET /internal/catalog/netease-hot`。设置 `WANWAN_INTERNAL_CATALOG_TOKEN` 后才启用，以 `Authorization: Bearer` 校验调用者，部署时限制在内网或本机。正文沿用榜单形状并始终禁止代理缓存，用 `X-Wanwan-Toplist-Date`、`X-Wanwan-Toplist-Updated-At`、`X-Wanwan-Toplist-Fresh` 传递快照元信息。后续 Node 转发时对过期快照的浏览器持久缓存单独处理。
+
 ## 验收
 
 - 使用旧 Node 固定响应和 HTML 样本核对两种解析路径、排序和结果字段。空榜、坏 HTML、超时、429 与非成功响应均保留快照的成功时间。

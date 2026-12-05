@@ -22,6 +22,8 @@ from wanwan.modules.accounts.email_code_setup import (
 )
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint
 from wanwan.modules.accounts.session_api import router as account_session_router
+from wanwan.modules.catalog.api import router as catalog_router
+from wanwan.modules.catalog.setup import open_catalog
 from wanwan.modules.library.api import FavoritesEndpoint
 from wanwan.modules.library.api import router as favorites_router
 from wanwan.modules.library.repository import PostgresFavorites
@@ -44,12 +46,17 @@ def create_app(
     account_session_endpoint: AccountSessionEndpoint | None = None,
     favorites_endpoint: FavoritesEndpoint | None = None,
 ) -> FastAPI:
+    catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
+    if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
+        raise ValueError(
+            "WANWAN_INTERNAL_CATALOG_TOKEN must contain at least 32 ASCII characters"
+        )
     email_code_settings = (
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
     )
 
     @asynccontextmanager
-    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    async def open_storage(application: FastAPI) -> AsyncIterator[None]:
         connection_string = database_url
         if connection_string is None and snapshot_path is None:
             connection_string = os.environ.get("WANWAN_DATABASE_URL")
@@ -100,10 +107,23 @@ def create_app(
         application.state.station_max_age = PUBLIC_FRESHNESS_SECONDS
         yield
 
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        async with open_storage(application):
+            if catalog_token:
+                async with open_catalog() as catalog:
+                    application.state.catalog_snapshot_service = catalog
+                    yield
+            else:
+                yield
+
     application = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     application.include_router(station_router)
+    if catalog_token:
+        application.state.catalog_authorization = f"Bearer {catalog_token}".encode()
+        application.include_router(catalog_router)
     if email_code_endpoint is not None:
         application.state.email_code_endpoint = email_code_endpoint
     if email_code_endpoint is not None or email_code_settings is not None:

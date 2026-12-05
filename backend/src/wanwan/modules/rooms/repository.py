@@ -14,7 +14,11 @@ from wanwan.modules.rooms.models import (
     RoomError,
     now_ms,
 )
-from wanwan.modules.rooms.playback_commands import apply_command, parse_command
+from wanwan.modules.rooms.playback_commands import (
+    advance_due,
+    apply_command,
+    parse_command,
+)
 
 _STORAGE_ERRORS = (Error, PoolTimeout, TooManyRequests)
 _ROOM_SNAPSHOT_SQL = """
@@ -55,9 +59,12 @@ class RoomRepository:
             with self._pool.connection() as connection:
                 connection.execute(_ROOM_SNAPSHOT_SQL, ("",))
                 connection.execute(_ROOM_ACCESS_SQL, ("",))
+                connection.execute(
+                    "SELECT current_duration_ms, playback_ends_at_ms FROM wanwan.shared_room LIMIT 0"
+                )
         except _STORAGE_ERRORS:
             raise RuntimeError(
-                "Shared rooms require an accessible Flyway V10 schema"
+                "Shared rooms require an accessible Flyway V11 schema"
             ) from None
 
     def create(
@@ -191,28 +198,49 @@ class RoomRepository:
                 ack, updated = apply_command(room, actor, command, now_ms())
                 if updated is None:
                     return ack, None
-                _write_queue(
-                    cursor, room_id, room["queue"], updated["queue"], command.jump
-                )
-                current = updated["current_track"]
+                _write_playback(cursor, room, updated, jump=command.jump)
+                return ack, updated
+        except _STORAGE_ERRORS:
+            raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
+
+    def due_rooms(self, room_ids: set[str], timestamp: int, limit: int) -> list[str]:
+        try:
+            with self._pool.connection() as connection:
+                rows = connection.execute(
+                    """
+                    SELECT r.id FROM wanwan.shared_room AS r
+                    JOIN wanwan.account AS a ON a.id = r.owner_account_id
+                    WHERE r.playback_ends_at_ms <= %s AND r.id = ANY(%s)
+                      AND a.deleted_at_ms IS NULL AND a.room_user_id IS NOT NULL
+                    ORDER BY r.playback_ends_at_ms, r.id LIMIT %s
+                    """,
+                    (timestamp, list(room_ids), limit),
+                ).fetchall()
+                return [row[0] for row in rows]
+        except _STORAGE_ERRORS:
+            raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
+
+    def advance(self, room_id: str) -> dict | None:
+        try:
+            with (
+                self._pool.connection() as connection,
+                connection.transaction(),
+                connection.cursor(row_factory=dict_row) as cursor,
+            ):
                 cursor.execute(
                     """
-                    UPDATE wanwan.shared_room
-                    SET current_track = %s, current_queue_id = %s, position_ms = %s,
-                        anchor_at_ms = %s, playing = %s, version = %s
-                    WHERE id = %s
+                    SELECT id FROM wanwan.shared_room
+                    WHERE id = %s AND playback_ends_at_ms <= %s FOR UPDATE SKIP LOCKED
                     """,
-                    (
-                        Jsonb(current) if current is not None else None,
-                        updated["current_queue_id"],
-                        updated["position_ms"],
-                        updated["anchor_at_ms"],
-                        updated["playing"],
-                        updated["version"],
-                        room_id,
-                    ),
+                    (room_id, now_ms()),
                 )
-                return ack, updated
+                if cursor.fetchone() is None:
+                    return None
+                room = _read_room(cursor, room_id)
+                updated = advance_due(room, now_ms())
+                if updated is not None:
+                    _write_playback(cursor, room, updated)
+                return updated
         except _STORAGE_ERRORS:
             raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
 
@@ -242,6 +270,32 @@ def _read_room(cursor: Cursor[dict], room_id: str) -> dict:
     if row := cursor.fetchone():
         return row
     raise RoomError("ROOM_NOT_FOUND", "房间不存在", 404)
+
+
+def _write_playback(
+    cursor: Cursor[dict], room: dict, updated: dict, *, jump: bool = False
+) -> None:
+    room_id = room["id"]
+    _write_queue(cursor, room_id, room["queue"], updated["queue"], jump)
+    current = updated["current_track"]
+    cursor.execute(
+        """
+        UPDATE wanwan.shared_room
+        SET current_track = %s, current_queue_id = %s, position_ms = %s,
+            anchor_at_ms = %s, playing = %s, version = %s, current_duration_ms = %s
+        WHERE id = %s
+        """,
+        (
+            Jsonb(current) if current is not None else None,
+            updated["current_queue_id"],
+            updated["position_ms"],
+            updated["anchor_at_ms"],
+            updated["playing"],
+            updated["version"],
+            updated.get("current_duration_ms"),
+            room_id,
+        ),
+    )
 
 
 def _write_queue(

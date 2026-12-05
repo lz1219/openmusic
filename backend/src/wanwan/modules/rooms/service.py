@@ -115,9 +115,19 @@ class RoomService:
         if row is None:
             return ack, []
         queue, playback = _playback_snapshot(row)
-        if event in {"toggle_play", "seek"}:
+        if event in {"toggle_play", "seek", "report_track_duration"}:
             return ack, [("playback_state", playback)]
         return ack, [("queue_snapshot", queue), ("playback_state", playback)]
+
+    def due_rooms(self, room_ids: set[str], timestamp: int, limit: int) -> list[str]:
+        return self._repository.due_rooms(room_ids, timestamp, limit)
+
+    def advance_due(self, room_id: str) -> list[tuple[str, dict]]:
+        row = self._repository.advance(room_id)
+        if row is None:
+            return []
+        queue, playback = _playback_snapshot(row)
+        return [("queue_snapshot", queue), ("playback_state", playback)]
 
     def check_action_limit(self, account_id: str, event: str) -> None:
         if self._reserve_action is not None:
@@ -207,6 +217,7 @@ def _playback_snapshot(row: dict) -> tuple[dict, dict]:
     now = now_ms()
     anchor_at = row["anchor_at_ms"]
     position = row["position_ms"]
+    duration_ms = row.get("current_duration_ms")
     if playing:
         position = min(MAX_ROOM_POSITION_MS, position + max(0, now - anchor_at))
     position_seconds = position / 1000
@@ -220,6 +231,8 @@ def _playback_snapshot(row: dict) -> tuple[dict, dict]:
             **current,
             "queueId": track_id,
         }
+        if duration_ms is not None:
+            current["duration"] = duration_ms
     return (
         {"roomId": room_id, "current": current, "queue": row.get("queue", [])},
         {
@@ -228,7 +241,7 @@ def _playback_snapshot(row: dict) -> tuple[dict, dict]:
             "trackId": track_id,
             "positionSec": position_seconds,
             "currentTime": position_seconds,
-            "durationSec": 0,
+            "durationSec": (duration_ms or 0) / 1000,
             "status": "playing" if playing else "paused",
             "serverNowMs": now,
             "startedAt": max(0, now - position) if playing else 0,

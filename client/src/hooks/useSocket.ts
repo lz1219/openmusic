@@ -1324,7 +1324,7 @@ export function useSocket() {
     const timeoutMs = options?.reason === 'source_error' ? 90000 : SOCKET_ACK_TIMEOUT_MS;
     return emitWithAck(
       'skip_song',
-      { reason: options?.reason || 'manual' },
+      { reason: options?.reason || 'manual', queueId: useRoomStore.getState().room?.current?.queueId },
       { success: false, error: '连接超时，请重试' },
       timeoutMs,
     );
@@ -1347,6 +1347,8 @@ export function useSocket() {
     const url = stripApiSignParams(String(payload.url || '').trim());
     const trackId = String(payload.trackId || '').trim();
     if (!url || !trackId) return;
+    const deviceMediaPath = '/api/music/stream/';
+    if (url.startsWith(deviceMediaPath) || url.startsWith(window.location.origin + deviceMediaPath)) return;
     void emitWithAck(
       'report_playback_media',
       {

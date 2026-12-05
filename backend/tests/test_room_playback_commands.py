@@ -3,8 +3,12 @@ from uuid import uuid4
 import pytest
 
 from wanwan.modules.rooms.models import RoomActor, RoomError
-from wanwan.modules.rooms.playback_commands import apply_command, parse_command
-from wanwan.modules.rooms.repository import RoomRepository
+from wanwan.modules.rooms.playback_commands import (
+    advance_due,
+    apply_command,
+    parse_command,
+)
+from wanwan.modules.rooms.repository import RoomRepository, _write_playback
 
 _OWNER = RoomActor("owner-account", "owner-room-user", "房主")
 _MEMBER = RoomActor("member-account", "member-room-user", "点歌人")
@@ -101,6 +105,51 @@ def test_seek_pause_resume_and_stale_completion(room):
     assert _apply(empty, "finish_song", ended) == ({"success": True}, None)
 
 
+def test_duration_report_and_timed_advance_are_bound_to_current_queue_item(room):
+    _, started = _apply(room, "add_songs", {"songs": [_song(1), _song(2)]})
+    ended = {"queueId": str(started["current_queue_id"])}
+    report = {**ended, "durationMs": 12_500}
+    with pytest.raises(RoomError, match="仅房主"):
+        _apply(started, "report_track_duration", report, _MEMBER)
+    _, updated = _apply(started, "report_track_duration", report)
+    assert updated["current_duration_ms"] == 12_500
+    assert updated["position_ms"] == started["position_ms"]
+    assert updated["anchor_at_ms"] == started["anchor_at_ms"]
+    assert (
+        _apply(updated, "report_track_duration", {**report, "durationMs": 12_549})[1]
+        is None
+    )
+    assert advance_due(updated, 99_000) is None
+
+    scheduled = {**updated, "playback_ends_at_ms": 15_500}
+    assert advance_due(scheduled, 15_499) is None
+    advanced = advance_due(scheduled, 15_500)
+    assert advanced["current_track"]["id"] == "2"
+    assert advanced["current_duration_ms"] is None
+    assert advanced["position_ms"] == 0 and advanced["anchor_at_ms"] == 15_500
+    assert _apply(advanced, "report_track_duration", report)[1] is None
+    assert _apply(advanced, "finish_song", ended)[1] is None
+    assert _apply(advanced, "skip_song", ended)[1] is None
+
+
+def test_write_playback_persists_duration_and_version_together(room):
+    room["id"] = "ROOM01"
+    _, started = _apply(room, "add_song", {"song": _song(1)})
+    queue_id = started["current_queue_id"]
+    _, reported = _apply(
+        started,
+        "report_track_duration",
+        {"queueId": str(queue_id), "durationMs": 12_500},
+    )
+
+    class Cursor:
+        def execute(self, statement, params):
+            assert statement.count("%s") == len(params)
+            assert params[1:] == (queue_id, 0, 2000, True, 3, 12_500, "ROOM01")
+
+    _write_playback(Cursor(), started, reported)
+
+
 @pytest.mark.parametrize(
     ("event", "payload"),
     [
@@ -167,6 +216,8 @@ def test_queue_limit_counts_waiting_items_and_duplicate_retry_is_noop(room):
         ("seek", {"time": 86401}),
         ("toggle_play", {"isPlaying": "false"}),
         ("finish_song", {}),
+        ("report_track_duration", {"queueId": "a", "durationMs": True}),
+        ("report_track_duration", {"queueId": "a", "durationMs": 999}),
         ("add_songs", {"songs": [_song(1)] * 101}),
         ("add_song", {"song": {"id": 1, "name": "Invalid identifier"}}),
     ],

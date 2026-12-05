@@ -36,6 +36,7 @@ _ROOM_COMMANDS = (
     "seek",
     "skip_song",
     "finish_song",
+    "report_track_duration",
     "remove_song",
     "clear_queue",
     "set_room_lock",
@@ -115,6 +116,7 @@ class RealtimeRooms:
                 create_task(self._renew_sessions()),
                 create_task(self._send_presence()),
                 create_task(self._delivery.run()),
+                create_task(self._advance_playback()),
             ]
 
     async def close(self) -> None:
@@ -625,6 +627,45 @@ class RealtimeRooms:
                 _LOG.warning(
                     "Room presence maintenance deferred until storage is available"
                 )
+
+    async def _advance_playback(self) -> None:
+        presence = self._presence
+        assert presence is not None
+        while True:
+            await sleep(1)
+            service: RoomService | None = getattr(self._app.state, "room_service", None)
+            timestamp = now_ms()
+            room_ids = {
+                live.room_id
+                for live in self._live.values()
+                if live.record.expires_at_ms > timestamp
+            }
+            if service is None or not room_ids:
+                continue
+            try:
+                due = await run_in_threadpool(
+                    service.due_rooms, room_ids, timestamp, _REAP_BATCH
+                )
+            except RoomError:
+                _LOG.warning(
+                    "Room automatic playback checks deferred until storage is available"
+                )
+                continue
+            for room_id in due:
+                async with presence.lock(room_id):
+                    recipients = self._room_recipients(room_id)
+                    if not self._eligible_sids(recipients):
+                        continue
+                    try:
+                        with self._delivery.reserve(
+                            partial(self._deliver_frames, recipients)
+                        ) as publish:
+                            publish(
+                                await run_in_threadpool(service.advance_due, room_id)
+                            )
+                    except RoomError as error:
+                        if error.status != 404:
+                            _LOG.warning("Room automatic playback advance deferred")
 
     async def _unsubscribe_expired(self, room_id: str) -> None:
         group = "room:" + room_id

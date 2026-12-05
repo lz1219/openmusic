@@ -22,6 +22,7 @@ _EVENTS = frozenset(
         "finish_song",
         "remove_song",
         "clear_queue",
+        "report_track_duration",
     }
 )
 
@@ -34,6 +35,7 @@ class PlaybackCommand:
     queue_id: str | None = None
     playing: bool = False
     position_ms: int = 0
+    duration_ms: int = 0
 
 
 def parse_command(event: str, payload: object) -> PlaybackCommand:
@@ -68,12 +70,20 @@ def parse_command(event: str, payload: object) -> PlaybackCommand:
         ):
             raise _invalid()
         return PlaybackCommand(event, position_ms=round(seconds * 1000))
-    if event in {"skip_song", "finish_song", "remove_song"}:
+    if event in {"skip_song", "finish_song", "remove_song", "report_track_duration"}:
         queue_id = payload.get("queueId")
         if queue_id is None and event == "skip_song":
             return PlaybackCommand(event)
         if not isinstance(queue_id, str) or not 1 <= len(queue_id) <= 64:
             raise _invalid()
+        if event == "report_track_duration":
+            duration = payload.get("durationMs")
+            if (
+                type(duration) is not int
+                or not 1_000 <= duration <= MAX_ROOM_POSITION_MS
+            ):
+                raise _invalid("歌曲时长无效")
+            return PlaybackCommand(event, queue_id=queue_id, duration_ms=duration)
         return PlaybackCommand(event, queue_id=queue_id)
     return PlaybackCommand(event)
 
@@ -118,6 +128,13 @@ def apply_command(
         return ack, _update(room, queue=[]) if queue else None
     if current is None:
         return ack, None
+    if event == "report_track_duration":
+        duration = room.get("current_duration_ms")
+        if command.queue_id != current_id or (
+            duration is not None and abs(command.duration_ms - duration) < 50
+        ):
+            return ack, None
+        return ack, _update(room, current_duration_ms=command.duration_ms)
     if event in {"skip_song", "finish_song"}:
         if command.queue_id is not None and command.queue_id != current_id:
             return ack, None
@@ -186,10 +203,18 @@ def _start_next(room: dict, queue: list[dict], timestamp: int) -> dict:
         queue=queue[1:],
         current_track=current,
         current_queue_id=current_id,
+        current_duration_ms=None,
         position_ms=0,
         anchor_at_ms=timestamp,
         playing=current is not None,
     )
+
+
+def advance_due(room: dict, timestamp: int) -> dict | None:
+    deadline = room.get("playback_ends_at_ms")
+    if deadline is None or timestamp < deadline:
+        return None
+    return _start_next(room, room["queue"], timestamp)
 
 
 def _update(room: dict, **changes: object) -> dict:

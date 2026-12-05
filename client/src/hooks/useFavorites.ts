@@ -141,6 +141,25 @@ const assignAccountFavoriteCategory = (song: FavoriteSong, category: string) => 
   method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ song, category }),
 });
 
+type CategoryMutationResult = { success: boolean; category?: string; categories?: string[]; favorites?: FavoriteSong[]; error?: string };
+
+async function mutateAccountCategory(
+  path: string,
+  method: 'POST' | 'DELETE',
+  payload: Record<string, string | boolean>,
+  legacyRequest: () => Promise<CategoryMutationResult>,
+): Promise<CategoryMutationResult> {
+  const response = await fetchWithTimeout(`/api/account/favorites/categories${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (response.status === 404 && response.headers.get('Content-Type')?.startsWith('text/html')) {
+    return legacyRequest();
+  }
+  return await response.json() as CategoryMutationResult;
+}
+
 export function useFavorites({ useAccountApi = false } = {}) {
   const socket = useSocket();
   const { renameFavoriteCategory, deleteFavoriteCategory, importFavorites: importFavoritesOnServer } = socket;
@@ -383,14 +402,18 @@ export function useFavorites({ useAccountApi = false } = {}) {
   }, [createFavoriteCategory]);
 
   const renameCategory = useCallback(async (oldName: string, newName: string) => {
-    return runFavoriteRequest(() => renameFavoriteCategory(oldName, newName), (result, accountId) => {
+    const legacyRequest = () => renameFavoriteCategory(oldName, newName);
+    const request = () => useAccountApi
+      ? mutateAccountCategory('/rename', 'POST', { oldName, newName }, legacyRequest)
+      : legacyRequest();
+    return runFavoriteRequest(request, (result, accountId) => {
       if (result.favorites) updateSharedFavorites(result.favorites);
       if (result.categories) {
         if (accountId) removeCache(categoriesCacheKey(accountId));
         updateSharedCategories(result.categories);
       }
     });
-  }, [renameFavoriteCategory]);
+  }, [renameFavoriteCategory, useAccountApi]);
 
   const setCachedFavoriteCategory = useCallback(async (song: FavoriteSong, category: string) => {
     return runFavoriteRequest(() => setFavoriteCategory(song, category), (result) => {
@@ -399,11 +422,18 @@ export function useFavorites({ useAccountApi = false } = {}) {
   }, [setFavoriteCategory]);
 
   const deleteCategory = useCallback(async (name: string, keepSongs: boolean) => {
-    return runFavoriteRequest(() => deleteFavoriteCategory(name, keepSongs), (result) => {
+    const legacyRequest = () => deleteFavoriteCategory(name, keepSongs);
+    const request = () => useAccountApi
+      ? mutateAccountCategory('', 'DELETE', { name, keepSongs }, legacyRequest)
+      : legacyRequest();
+    return runFavoriteRequest(request, (result, accountId) => {
       if (result.favorites) updateSharedFavorites(result.favorites);
-      if (result.categories) updateSharedCategories(result.categories);
+      if (result.categories) {
+        if (accountId) removeCache(categoriesCacheKey(accountId));
+        updateSharedCategories(result.categories);
+      }
     });
-  }, [deleteFavoriteCategory]);
+  }, [deleteFavoriteCategory, useAccountApi]);
 
   const setCachedFavorite = useCallback(async (song: Song, favorite: boolean) => {
     if (favoriteIds.has(songKey(song)) !== favorite) return toggleFavorite(song);

@@ -1,9 +1,10 @@
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from pathlib import Path
 
+import httpx2
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -24,6 +25,8 @@ from wanwan.modules.accounts.session_api import AccountSessionEndpoint, bootstra
 from wanwan.modules.accounts.session_api import router as account_session_router
 from wanwan.modules.catalog.api import meting_router
 from wanwan.modules.catalog.api import router as catalog_router
+from wanwan.modules.catalog.browser_api import router as browser_catalog_router
+from wanwan.modules.catalog.media import RedisMediaTickets
 from wanwan.modules.catalog.setup import (
     open_catalog,
     open_meting_catalog,
@@ -72,6 +75,9 @@ def create_app(
     room_presence: RoomPresence | None = None,
     room_chat: RoomChat | None = None,
     room_lobby: RoomLobby | None = None,
+    media_tickets: RedisMediaTickets | None = None,
+    browser_catalog_limit: Callable[[str, str], int] | None = None,
+    audio_client: httpx2.AsyncClient | None = None,
 ) -> FastAPI:
     catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
     if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
@@ -92,7 +98,12 @@ def create_app(
     if room_lobby is not None and room_service is None:
         raise ValueError("Room lobby requires the room service")
     realtime: RealtimeRooms | None = None
-    meting_settings = public_meting_settings() if catalog_token else None
+    browser_catalog_enabled = os.environ.get("WANWAN_BROWSER_CATALOG_ENABLED") == "1"
+    meting_settings = (
+        public_meting_settings() if catalog_token or browser_catalog_enabled else None
+    )
+    if browser_catalog_enabled and meting_settings is None:
+        raise ValueError("The browser catalog requires public Meting settings")
     membership_writer = (
         MembershipWriteSettings.from_environment()
         if membership_mutations is None
@@ -134,6 +145,17 @@ def create_app(
                             application.state.favorites_endpoint = FavoritesEndpoint(
                                 PostgresFavorites(pool), limiter.reserve_library
                             )
+                            if browser_catalog_enabled:
+                                application.state.browser_media_tickets = (
+                                    media_tickets
+                                    if media_tickets is not None
+                                    else RedisMediaTickets(redis)
+                                )
+                                application.state.browser_catalog_limit = (
+                                    browser_catalog_limit
+                                    if browser_catalog_limit is not None
+                                    else limiter.reserve_catalog
+                                )
                             if rooms_enabled and room_service is None:
                                 room_repository = RoomRepository(pool)
                                 await run_in_threadpool(room_repository.require_schema)
@@ -198,13 +220,38 @@ def create_app(
             if realtime is not None:
                 realtime.start()
                 resources.push_async_callback(realtime.close)
-            if catalog_token:
+            if catalog_token or browser_catalog_enabled:
                 application.state.catalog_snapshot_service = (
                     await resources.enter_async_context(open_catalog())
                 )
             if meting_settings is not None:
                 application.state.meting_catalog = await resources.enter_async_context(
                     open_meting_catalog(meting_settings)
+                )
+            if browser_catalog_enabled:
+                if not all(
+                    hasattr(application.state, key)
+                    for key in (
+                        "account_session_endpoint",
+                        "browser_media_tickets",
+                        "browser_catalog_limit",
+                    )
+                ):
+                    raise RuntimeError(
+                        "The browser catalog requires device sessions and Redis"
+                    )
+                application.state.browser_audio_client = (
+                    audio_client
+                    if audio_client is not None
+                    else await resources.enter_async_context(
+                        httpx2.AsyncClient(
+                            trust_env=False,
+                            limits=httpx2.Limits(
+                                max_connections=4, max_keepalive_connections=2
+                            ),
+                            timeout=httpx2.Timeout(8, pool=2),
+                        )
+                    )
                 )
             yield
 
@@ -215,11 +262,17 @@ def create_app(
     if catalog_token:
         application.state.catalog_authorization = f"Bearer {catalog_token}".encode()
         application.include_router(catalog_router)
-    if meting_settings is not None:
+    if catalog_token and meting_settings is not None:
         application.state.meting_configuration_proof = (
             meting_settings.configuration_proof(catalog_token).encode()
         )
         application.include_router(meting_router)
+    if browser_catalog_enabled:
+        application.include_router(browser_catalog_router)
+        if media_tickets is not None:
+            application.state.browser_media_tickets = media_tickets
+        if browser_catalog_limit is not None:
+            application.state.browser_catalog_limit = browser_catalog_limit
     if email_code_endpoint is not None:
         application.state.email_code_endpoint = email_code_endpoint
     if email_code_endpoint is not None or email_code_settings is not None:

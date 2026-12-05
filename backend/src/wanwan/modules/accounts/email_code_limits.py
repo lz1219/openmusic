@@ -101,6 +101,14 @@ class RedisEmailCodeLimiter:
             return self._reserve("random-room", (("account", principal, 30, 60),))
         return self._reserve("room-lobby", (("source", principal, 60, 60),))
 
+    def reserve_catalog(self, scope: str, principal: str) -> int:
+        kind, maximum = {
+            "query": ("account", 120),
+            "cover": ("source", 240),
+            "audio": ("account", 240),
+        }[scope]
+        return self._reserve(f"catalog-{scope}", ((kind, principal, maximum, 60),))
+
     def _reserve(
         self, operation: str, limits: tuple[tuple[str, str, int, int], ...]
     ) -> int:

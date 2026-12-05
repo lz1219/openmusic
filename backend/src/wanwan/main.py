@@ -32,6 +32,8 @@ from wanwan.modules.catalog.setup import (
 from wanwan.modules.library.api import FavoritesEndpoint
 from wanwan.modules.library.api import router as favorites_router
 from wanwan.modules.library.repository import PostgresFavorites
+from wanwan.modules.memberships.api import router as memberships_router
+from wanwan.modules.memberships.repository import MembershipRepository
 from wanwan.modules.station.api import router as station_router
 from wanwan.modules.station.models import load_snapshot
 from wanwan.modules.station.repository import StationUnavailable, read_selection
@@ -50,6 +52,7 @@ def create_app(
     email_code_endpoint: EmailCodeEndpoint | None = None,
     account_session_endpoint: AccountSessionEndpoint | None = None,
     favorites_endpoint: FavoritesEndpoint | None = None,
+    membership_repository: MembershipRepository | None = None,
 ) -> FastAPI:
     catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
     if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
@@ -60,6 +63,11 @@ def create_app(
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
     )
     meting_settings = public_meting_settings() if catalog_token else None
+    membership_reader = os.environ.get("WANWAN_MEMBERSHIP_READER_ENABLED") == "1"
+    if membership_reader and (
+        email_code_settings is None or email_code_settings.session_site_key is None
+    ):
+        raise ValueError("The membership reader requires device sessions")
 
     @asynccontextmanager
     async def open_storage(application: FastAPI) -> AsyncIterator[None]:
@@ -90,6 +98,10 @@ def create_app(
                             application.state.favorites_endpoint = FavoritesEndpoint(
                                 PostgresFavorites(pool), limiter.reserve_library
                             )
+                            if membership_reader:
+                                application.state.membership_repository = (
+                                    MembershipRepository(pool)
+                                )
                         yield
                 else:
                     yield
@@ -157,6 +169,12 @@ def create_app(
         application.state.favorites_endpoint = favorites_endpoint
     if favorites_endpoint is not None or configured_sessions:
         application.include_router(favorites_router)
+    if membership_repository is not None:
+        if account_session_endpoint is None:
+            raise ValueError("Memberships require account sessions")
+        application.state.membership_repository = membership_repository
+    if membership_reader or membership_repository is not None:
+        application.include_router(memberships_router)
 
     @application.exception_handler(StationUnavailable)
     async def station_unavailable(

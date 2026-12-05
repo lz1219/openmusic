@@ -41,6 +41,8 @@ class RoomPresence:
         read_only: bool,
         records: list[PresenceConnection],
         not_before: int = 0,
+        *,
+        public_room: bool | None = None,
     ) -> tuple[PresenceConnection, list[dict]]:
         timestamp = now_ms()
         joined_at = min(
@@ -60,7 +62,7 @@ class RoomPresence:
             expires_at_ms=timestamp + _LEASE_MS,
             connected=True,
         )
-        self.store.put(room_id, connection)
+        self.store.put(room_id, connection, public_room=public_room)
         members = [record for record in records if record.sid != sid] + [connection]
         return connection, visible_users(members)
 
@@ -87,13 +89,19 @@ class RoomPresence:
         return visible_users(self.reconcile(room_id))
 
     def renew(
-        self, room_id: str, connection: PresenceConnection
+        self,
+        room_id: str,
+        connection: PresenceConnection,
+        *,
+        public_room: bool | None = None,
     ) -> PresenceConnection | None:
         current = now_ms()
         if current >= connection.expires_at_ms:
             return None
         replacement = replace(connection, expires_at_ms=current + _LEASE_MS)
-        if self.store.renew(room_id, replacement, connection.expires_at_ms):
+        if self.store.renew(
+            room_id, replacement, connection.expires_at_ms, public_room=public_room
+        ):
             return replacement
         return None
 

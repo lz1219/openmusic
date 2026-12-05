@@ -456,6 +456,14 @@ export default function Home({ embedded = false }: { embedded?: boolean }) {
     }
   }, []);
 
+  const directoryAccount = useRef(accountId);
+  useEffect(() => {
+    if (directoryAccount.current === accountId) return;
+    directoryAccount.current = accountId;
+    setRooms([]);
+    void fetchRooms();
+  }, [accountId, fetchRooms]);
+
   useEffect(() => {
     if (!embedded && useRoomStore.getState().room) {
       leaveRoom();

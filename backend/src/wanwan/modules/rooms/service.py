@@ -5,6 +5,8 @@ from hmac import compare_digest
 from secrets import token_bytes
 from threading import BoundedSemaphore
 
+from pydantic import ValidationError
+
 from wanwan.modules.accounts.email_verification import VerificationUnavailable
 from wanwan.modules.rooms.models import (
     MAX_ROOM_POSITION_MS,
@@ -12,6 +14,7 @@ from wanwan.modules.rooms.models import (
     JoinRoom,
     RoomActor,
     RoomError,
+    SetRoomLock,
     now_ms,
 )
 from wanwan.modules.rooms.repository import RoomRepository
@@ -38,23 +41,28 @@ class RoomService:
         if room.password:
             with self._password_slot():
                 self._check_limit(account_id, None)
-                salt = token_bytes(_SALT_SIZE)
-                digest = salt + _password_key(room.password, salt)
+                digest = _password_digest(room.password)
         else:
             self._check_limit(account_id, None)
         return self._repository.create(account_id, room, digest)
 
     def check(self, room_id: str) -> dict:
-        row = self._repository.read(room_id)
+        row = self._repository.read_access(room_id)
         return {
             "name": row["name"],
-            "hasPassword": row["password_digest"] is not None,
-            "isLocked": False,
+            "hasPassword": row["has_password"],
+            "isLocked": row["is_locked"],
         }
 
     def join(self, member: RoomActor, entry: JoinRoom, sid: str) -> dict:
         row = self._repository.read(entry.room_id)
         digest = row["password_digest"]
+        if (
+            row.get("is_locked")
+            and digest is None
+            and member.account_id != row["owner_account_id"]
+        ):
+            raise RoomError("ROOM_LOCKED", "房主已关闭加入", 403)
         if digest is not None and member.account_id != row["owner_account_id"]:
             if not entry.password:
                 raise RoomError("ROOM_PASSWORD_REQUIRED", "请输入房间密码", 403)
@@ -64,6 +72,29 @@ class RoomService:
             if not compare_digest(key, digest[_SALT_SIZE:]):
                 raise RoomError("ROOM_PASSWORD_INCORRECT", "密码错误", 403)
         return _snapshot(row, member, sid, entry.read_only)
+
+    def set_lock(self, room_id: str, member: RoomActor, payload: object) -> dict:
+        try:
+            change = SetRoomLock.model_validate(payload)
+        except ValidationError:
+            raise RoomError(
+                "ROOM_INPUT_INVALID", "锁定参数无效，密码至少 4 位"
+            ) from None
+        room = self._repository.read_access(room_id)
+        if member.account_id != room["owner_account_id"]:
+            raise RoomError("ROOM_FORBIDDEN", "仅房主可设置房间锁", 403)
+        digest = None
+        if change.locked and change.password:
+            with self._password_slot():
+                digest = _password_digest(change.password)
+        updated = self._repository.set_lock(
+            room_id, member.account_id, change.locked, digest
+        )
+        return {
+            "id": room_id,
+            "isLocked": updated["is_locked"],
+            "hasPassword": updated["has_password"],
+        }
 
     def read_snapshot(self, member: RoomActor, entry: JoinRoom, sid: str) -> dict:
         return _snapshot(
@@ -120,6 +151,11 @@ def _password_key(password: str, salt: bytes) -> bytes:
     return pbkdf2_hmac("sha256", password.encode(), salt, _PASSWORD_ROUNDS)
 
 
+def _password_digest(password: str) -> bytes:
+    salt = token_bytes(_SALT_SIZE)
+    return salt + _password_key(password, salt)
+
+
 def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
     owner = row["owner_room_user_id"]
     room_id = row["id"]
@@ -135,7 +171,7 @@ def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
             "adminIds": [],
             "autoPromotedAdminIds": [],
             "hasPassword": row["password_digest"] is not None,
-            "isLocked": False,
+            "isLocked": row.get("is_locked", False),
             "current": queue["current"],
             "queue": queue["queue"],
             "isPlaying": row["playing"],

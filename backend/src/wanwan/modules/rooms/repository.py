@@ -37,6 +37,13 @@ _ROOM_SNAPSHOT_SQL = """
     WHERE r.id = %s AND a.deleted_at_ms IS NULL AND a.room_user_id IS NOT NULL
 """
 _REQUEST_FIELDS = {"queueId", "requestedBy", "requestedById", "addedAt"}
+_ROOM_ACCESS_SQL = """
+    SELECT r.name, r.owner_account_id, r.is_locked,
+           r.password_digest IS NOT NULL AS has_password
+    FROM wanwan.shared_room AS r
+    JOIN wanwan.account AS a ON a.id = r.owner_account_id
+    WHERE r.id = %s AND a.deleted_at_ms IS NULL AND a.room_user_id IS NOT NULL
+"""
 
 
 class RoomRepository:
@@ -47,9 +54,10 @@ class RoomRepository:
         try:
             with self._pool.connection() as connection:
                 connection.execute(_ROOM_SNAPSHOT_SQL, ("",))
+                connection.execute(_ROOM_ACCESS_SQL, ("",))
         except _STORAGE_ERRORS:
             raise RuntimeError(
-                "Shared rooms require an accessible Flyway V8 schema"
+                "Shared rooms require an accessible Flyway V10 schema"
             ) from None
 
     def create(
@@ -115,6 +123,45 @@ class RoomRepository:
                 return _read_room(cursor, room_id)
         except _STORAGE_ERRORS:
             raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
+
+    def read_access(self, room_id: str) -> dict:
+        try:
+            with (
+                self._pool.connection() as connection,
+                connection.cursor(row_factory=dict_row) as cursor,
+            ):
+                cursor.execute(_ROOM_ACCESS_SQL, (room_id,))
+                if row := cursor.fetchone():
+                    return row
+        except _STORAGE_ERRORS:
+            raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
+        raise RoomError("ROOM_NOT_FOUND", "房间不存在", 404)
+
+    def set_lock(
+        self, room_id: str, account_id: str, locked: bool, digest: bytes | None
+    ) -> dict:
+        try:
+            with (
+                self._pool.connection() as connection,
+                connection.cursor(row_factory=dict_row) as cursor,
+            ):
+                cursor.execute(
+                    """
+                    UPDATE wanwan.shared_room AS r
+                    SET is_locked = %s, password_digest = %s
+                    FROM wanwan.account AS a
+                    WHERE r.id = %s AND r.owner_account_id = %s
+                      AND a.id = r.owner_account_id AND a.deleted_at_ms IS NULL
+                      AND a.room_user_id IS NOT NULL
+                    RETURNING r.name, r.is_locked, r.password_digest IS NOT NULL AS has_password
+                    """,
+                    (locked, digest, room_id, account_id),
+                )
+                if row := cursor.fetchone():
+                    return row
+        except _STORAGE_ERRORS:
+            raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
+        raise RoomError("ROOM_FORBIDDEN", "仅房主可设置房间锁", 403)
 
     def mutate_playback(
         self,

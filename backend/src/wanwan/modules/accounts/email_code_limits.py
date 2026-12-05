@@ -96,6 +96,11 @@ class RedisEmailCodeLimiter:
             scope, maximum = "room-playback", 90
         return self._reserve(scope, (("account", account_id, maximum, 60),))
 
+    def reserve_room_lobby(self, principal: str, random_match: bool) -> int:
+        if random_match:
+            return self._reserve("random-room", (("account", principal, 30, 60),))
+        return self._reserve("room-lobby", (("source", principal, 60, 60),))
+
     def _reserve(
         self, operation: str, limits: tuple[tuple[str, str, int, int], ...]
     ) -> int:

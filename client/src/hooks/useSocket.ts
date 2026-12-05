@@ -319,6 +319,7 @@ function joinPayload(session: JoinSession, options: { rejoin?: boolean } = {}) {
 
 type JoinAckResponse = {
   success: boolean;
+  code?: string;
   error?: string;
   needsPassword?: boolean;
   room?: RoomState;
@@ -466,6 +467,17 @@ function applyJoinResponse(session: JoinSession, res: JoinAckResponse) {
   clearReconnectSchedule();
   reconnectAttempt = 0;
   useRoomStore.getState().setReconnecting(false);
+}
+
+type RoomAccessUpdate = Pick<RoomState, 'id' | 'hasPassword' | 'isLocked'>;
+
+function applyRoomAccess(update: RoomAccessUpdate) {
+  const room = useRoomStore.getState().room;
+  if (!room || room.id !== update.id
+    || (room.hasPassword === update.hasPassword && room.isLocked === update.isLocked)) return;
+  useRoomStore.getState().setRoom({
+    ...room, hasPassword: update.hasPassword, isLocked: update.isLocked,
+  });
 }
 
 function applyRoomSnapshot(room: RoomState, force = false) {
@@ -668,6 +680,19 @@ async function attemptRoomRejoin(trigger: string) {
       if (localAvatar && !res.room.userAvatarUrls?.[res.socketId || '']) {
         emitWithAck('set_user_avatar', { avatar_url: localAvatar }, { success: false }).catch(() => { });
       }
+      return;
+    }
+
+    if (res.code === 'ROOM_LOCKED') {
+      lastJoinSession = null;
+      lastTvJoinSession = null;
+      activeJoinMode = null;
+      clearReconnectSchedule();
+      stopSharedAudio();
+      resetPlaybackScheduling();
+      resetPlaybackStateCache();
+      useRoomStore.getState().resetSession();
+      useRoomStore.getState().setExitReason(res.error || '房主已关闭加入');
       return;
     }
 
@@ -1007,6 +1032,7 @@ export function useSocket() {
     s.on('room_ai_update', onRoomAiUpdate);
 
     s.on('presence_update', onPresenceUpdate);
+    s.on('room_access_update', applyRoomAccess);
 
     s.on('playback_state', onPlaybackState);
 
@@ -1663,7 +1689,7 @@ export function useSocket() {
       { locked, password },
       { success: false, error: '连接超时，请重试' },
     ).then((res) => {
-      if (res.success && res.room) {
+      if (res.success && res.room && res.room.id === useRoomStore.getState().room?.id) {
         applyRoomSnapshot(res.room);
       }
       return res;

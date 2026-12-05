@@ -4,6 +4,7 @@ import fakeredis
 import pytest
 from redis.crc import key_slot
 
+from wanwan.modules.rooms import presence_store
 from wanwan.modules.rooms.models import RoomError
 from wanwan.modules.rooms.presence_store import (
     PresenceConnection,
@@ -114,11 +115,44 @@ def test_empty_room_cleanup_removes_orphan_index_and_preserves_valid_room():
     store.clear_empty("room")
     assert store.list_connections("room") == [member]
 
-    connections, deadlines, _ = _room_keys("room")
+    connections, deadlines, *_ = _room_keys("room")
     client.delete(connections)
     store.clear_empty("room")
     assert not client.exists(deadlines)
     assert store.due_rooms(300) == []
+
+
+def test_lobby_counts_only_unique_live_members(monkeypatch):
+    store = RedisRoomPresence(fakeredis.FakeRedis())
+    monkeypatch.setattr(presence_store, "now_ms", lambda: 250)
+    store.put("ACTIVE", connection("one", 300), public_room=True)
+    store.put("ACTIVE", connection("second-tab", 300))
+    store.put("ACTIVE", replace(connection("another", 300), user_id="u2"))
+    store.put("ACTIVE", replace(connection("old", 250), user_id="u3"))
+    store.put(
+        "GRACE", replace(connection("grace", 300), connected=False), public_room=True
+    )
+    store.put("EXPIRED", connection("expired", 200), public_room=True)
+    assert store.online_counts() == {"ACTIVE": 2}
+
+
+def test_protected_rooms_do_not_take_the_online_public_candidate_slots(monkeypatch):
+    store = RedisRoomPresence(fakeredis.FakeRedis())
+    monkeypatch.setattr(presence_store, "now_ms", lambda: 100)
+    monkeypatch.setattr(presence_store, "_LOBBY_CANDIDATE_LIMIT", 2)
+    for number in range(8):
+        store.put(f"PRIV{number}", connection("owner", 500 + number), public_room=False)
+    store.put("PUBLIC", connection("listener", 400), public_room=True)
+
+    assert store.online_counts() == {"PUBLIC": 1}
+    assert store.online_counts(["PRIV0", "PRIV1"]) == {"PRIV0": 1, "PRIV1": 1}
+    store.set_public("PUBLIC", False)
+    assert store.online_counts() == {}
+    assert store.online_counts(["PUBLIC"]) == {"PUBLIC": 1}
+    store.set_public("PUBLIC", True)
+    assert store.online_counts() == {"PUBLIC": 1}
+    store.remove("PUBLIC", "listener")
+    assert store.online_counts() == {}
 
 
 @pytest.mark.parametrize(

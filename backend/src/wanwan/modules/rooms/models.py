@@ -76,6 +76,24 @@ class JoinRoom(BaseModel):
         return _validate_text(value) if value is not None else None
 
 
+class SetRoomLock(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    locked: bool
+    password: str | None = Field(default=None, max_length=64, repr=False)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str | None) -> str | None:
+        return _validate_text(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def require_complete_password(self) -> "SetRoomLock":
+        if self.locked and self.password and len(self.password) < 4:
+            raise ValueError("房间密码至少 4 位")
+        return self
+
+
 @dataclass(frozen=True)
 class RoomActor:
     account_id: str

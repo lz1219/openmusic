@@ -38,6 +38,7 @@ _ROOM_COMMANDS = (
     "finish_song",
     "remove_song",
     "clear_queue",
+    "set_room_lock",
     "send_chat",
     "load_chat_history",
 )
@@ -58,6 +59,7 @@ class LiveRoomConnection:
     record: PresenceConnection
     lock: Lock
     identity: RealtimeIdentity
+    public_room: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -275,6 +277,9 @@ class RealtimeRooms:
             )
             state = await self._connected_session(sid)
             await self.server.enter_room(sid, group)
+            public_room = not response["room"].get("isLocked") and not response[
+                "room"
+            ].get("hasPassword")
             try:
                 connection, users = await run_in_threadpool(
                     presence.register,
@@ -284,6 +289,7 @@ class RealtimeRooms:
                     entry.read_only,
                     records,
                     not_before,
+                    public_room=public_room,
                 )
                 try:
                     if chat is not None:
@@ -313,7 +319,7 @@ class RealtimeRooms:
                 await self.server.leave_room(sid, "room:" + previous.room_id)
                 self._schedule_departure(previous, grace=False)
             self._live[sid] = LiveRoomConnection(
-                room_id, connection, state["room_lock"], identity
+                room_id, connection, state["room_lock"], identity, public_room
             )
             self._pending.pop((room_id, sid), None)
             state["room"] = group
@@ -385,6 +391,25 @@ class RealtimeRooms:
         with self._delivery.reserve(
             partial(self._deliver_frames, recipients)
         ) as publish:
+            if event == "set_room_lock":
+                access = await run_in_threadpool(
+                    service.set_lock, room_id, actor, payload
+                )
+                public_room = not access["isLocked"] and not access["hasPassword"]
+                for other in recipients.values():
+                    other.public_room = public_room
+                try:
+                    presence = self._presence
+                    assert presence is not None
+                    await run_in_threadpool(
+                        presence.store.set_public, room_id, public_room
+                    )
+                except RoomError:
+                    _LOG.warning(
+                        "Room lobby visibility will be repaired when its connection leases renew"
+                    )
+                publish([("room_access_update", access)])
+                return {"success": True, "access": access}
             if event == "send_chat":
                 chat = self._chat
                 if chat is None:
@@ -655,7 +680,10 @@ class RealtimeRooms:
                     return
                 async with room_lock:
                     renewed = await run_in_threadpool(
-                        presence.renew, live.room_id, live.record
+                        presence.renew,
+                        live.room_id,
+                        live.record,
+                        public_room=live.public_room,
                     )
                 if renewed is not None:
                     live.record = renewed

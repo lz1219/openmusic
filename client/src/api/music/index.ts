@@ -11,6 +11,7 @@ import { isIOS } from '../../lib/audioUnlock';
 import { getUserPlaybackQuality } from './quality';
 import { resizeCoverUrl, type CoverSize } from '../../lib/coverUrl';
 import { requireSessionBootstrap } from '../../lib/sessionBootstrap';
+import { getAccountSessionGeneration } from '../../lib/accountAccessSession';
 import { signApiUrl } from '../../lib/signedApiUrl';
 import { isBlockedPlaybackUrl, SourceUnavailableError } from '../../lib/audioPlaybackError';
 import { mergeLyricTranslations, supplementLyricTranslations } from '../../lib/immersiveLyricLines';
@@ -473,42 +474,44 @@ export async function createRoom(name?: string, password?: string, options?: { p
   return res.json();
 }
 
-let inflightListRoomsPromise: Promise<RoomSummary[]> | null = null;
-let prefetchedRoomsSnapshot: { data: RoomSummary[]; at: number } | null = null;
+let inflightListRooms: { generation: string; promise: Promise<RoomSummary[]> } | null = null;
+let prefetchedRoomsSnapshot: { data: RoomSummary[]; at: number; generation: string } | null = null;
 const PREFETCHED_ROOMS_TTL_MS = 2500;
 
 export function consumePrefetchedRooms(): RoomSummary[] | null {
   if (!prefetchedRoomsSnapshot) return null;
-  const { data, at } = prefetchedRoomsSnapshot;
+  const { data, at, generation } = prefetchedRoomsSnapshot;
   prefetchedRoomsSnapshot = null;
-  if (Date.now() - at > PREFETCHED_ROOMS_TTL_MS) return null;
+  if (generation !== getAccountSessionGeneration()
+    || Date.now() - at > PREFETCHED_ROOMS_TTL_MS) return null;
   return data;
 }
 
 export function prefetchRooms(): Promise<RoomSummary[]> {
+  const generation = getAccountSessionGeneration();
   return listRooms().then((data) => {
-    prefetchedRoomsSnapshot = { data, at: Date.now() };
+    if (generation === getAccountSessionGeneration()) {
+      prefetchedRoomsSnapshot = { data, at: Date.now(), generation };
+    }
     return data;
   });
 }
 
 export async function listRooms(): Promise<RoomSummary[]> {
-  if (prefetchedRoomsSnapshot && Date.now() - prefetchedRoomsSnapshot.at <= PREFETCHED_ROOMS_TTL_MS) {
-    const data = prefetchedRoomsSnapshot.data;
-    prefetchedRoomsSnapshot = null;
-    return data;
-  }
-  if (inflightListRoomsPromise) {
-    return inflightListRoomsPromise;
-  }
-  inflightListRoomsPromise = (async () => {
+  const cached = consumePrefetchedRooms();
+  if (cached) return cached;
+  const generation = getAccountSessionGeneration();
+  if (inflightListRooms?.generation === generation) return inflightListRooms.promise;
+  const promise: Promise<RoomSummary[]> = (async () => {
     const res = await fetchWithTimeout('/api/rooms', {}, 12000);
     if (!res.ok) throw new Error('获取房间列表失败');
-    return res.json() as Promise<RoomSummary[]>;
+    const rooms = await res.json() as RoomSummary[];
+    return generation === getAccountSessionGeneration() ? rooms : listRooms();
   })().finally(() => {
-    inflightListRoomsPromise = null;
+    if (inflightListRooms?.promise === promise) inflightListRooms = null;
   });
-  return inflightListRoomsPromise;
+  inflightListRooms = { generation, promise };
+  return promise;
 }
 
 export async function randomMatchRoom(): Promise<RoomSummary> {

@@ -42,6 +42,7 @@ from wanwan.modules.memberships.setup import (
 )
 from wanwan.modules.rooms.api import router as rooms_router
 from wanwan.modules.rooms.chat import RoomChat
+from wanwan.modules.rooms.lobby import RoomLobby
 from wanwan.modules.rooms.presence import RoomPresence
 from wanwan.modules.rooms.presence_store import RedisRoomPresence
 from wanwan.modules.rooms.realtime import RealtimeDispatcher, RealtimeRooms
@@ -70,6 +71,7 @@ def create_app(
     room_service: RoomService | None = None,
     room_presence: RoomPresence | None = None,
     room_chat: RoomChat | None = None,
+    room_lobby: RoomLobby | None = None,
 ) -> FastAPI:
     catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
     if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
@@ -87,6 +89,8 @@ def create_app(
         raise ValueError("Room presence requires the room service")
     if room_chat is not None and room_presence is None:
         raise ValueError("Room chat requires room presence")
+    if room_lobby is not None and room_service is None:
+        raise ValueError("Room lobby requires the room service")
     realtime: RealtimeRooms | None = None
     meting_settings = public_meting_settings() if catalog_token else None
     membership_writer = (
@@ -138,8 +142,15 @@ def create_app(
                                     limiter.reserve_room,
                                     limiter.reserve_room_action,
                                 )
+                                presence_store = RedisRoomPresence(redis)
                                 application.state.room_presence = RoomPresence(
-                                    RedisRoomPresence(redis), room_repository
+                                    presence_store, room_repository
+                                )
+                                application.state.room_lobby = RoomLobby(
+                                    pool, presence_store
+                                )
+                                application.state.room_lobby_limit = (
+                                    limiter.reserve_room_lobby
                                 )
                                 chat = RoomChat(pool)
                                 await run_in_threadpool(chat.require_schema)
@@ -237,6 +248,8 @@ def create_app(
         application.state.room_presence = room_presence
     if room_chat is not None:
         application.state.room_chat = room_chat
+    if room_lobby is not None:
+        application.state.room_lobby = room_lobby
     if rooms_enabled or room_service is not None:
         application.include_router(rooms_router)
     if account_session_endpoint is not None or configured_sessions:

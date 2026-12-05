@@ -7,7 +7,12 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool, PoolTimeout, TooManyRequests
 
-from wanwan.modules.rooms.models import CreateRoom, RoomError, now_ms
+from wanwan.modules.rooms.models import (
+    MAX_ROOM_POSITION_MS,
+    CreateRoom,
+    RoomError,
+    now_ms,
+)
 
 _STORAGE_ERRORS = (Error, PoolTimeout, TooManyRequests)
 
@@ -101,3 +106,23 @@ class RoomRepository:
         except _STORAGE_ERRORS:
             raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None
         raise RoomError("ROOM_NOT_FOUND", "房间不存在", 404)
+
+    def pause_empty(self, room_id: str, deadline_ms: int) -> None:
+        try:
+            with self._pool.connection() as connection:
+                connection.execute(
+                    """
+                    UPDATE wanwan.shared_room AS r
+                    SET position_ms = least(%s, r.position_ms + greatest(0, %s - r.anchor_at_ms)),
+                        anchor_at_ms = greatest(r.anchor_at_ms, %s),
+                        playing = false,
+                        version = r.version + 1
+                    FROM (
+                        SELECT id, version FROM wanwan.shared_room WHERE id = %s AND playing
+                    ) AS before
+                    WHERE r.id = before.id AND r.version = before.version AND r.playing
+                    """,
+                    (MAX_ROOM_POSITION_MS, deadline_ms, deadline_ms, room_id),
+                )
+        except _STORAGE_ERRORS:
+            raise RoomError("ROOM_UNAVAILABLE", "房间暂不可用", 503) from None

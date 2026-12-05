@@ -7,6 +7,7 @@ from threading import BoundedSemaphore
 
 from wanwan.modules.accounts.email_verification import VerificationUnavailable
 from wanwan.modules.rooms.models import (
+    MAX_ROOM_POSITION_MS,
     CreateRoom,
     JoinRoom,
     RoomActor,
@@ -18,7 +19,6 @@ from wanwan.modules.rooms.repository import RoomRepository
 _SALT_SIZE = 16
 _PASSWORD_ROUNDS = 600_000
 _MAX_PASSWORD_WORKERS = 2
-_MAX_POSITION_MS = 86_400_000
 
 
 class RoomService:
@@ -63,6 +63,11 @@ class RoomService:
                 raise RoomError("ROOM_PASSWORD_INCORRECT", "密码错误", 403)
         return _snapshot(row, member, sid, entry.read_only)
 
+    def read_snapshot(self, member: RoomActor, entry: JoinRoom, sid: str) -> dict:
+        return _snapshot(
+            self._repository.read(entry.room_id), member, sid, entry.read_only
+        )
+
     def _check_limit(self, account_id: str, room_id: str | None) -> None:
         try:
             retry = self._reserve(account_id, room_id)
@@ -95,7 +100,7 @@ def _snapshot(row: dict, member: RoomActor, sid: str, read_only: bool) -> dict:
     anchor_at = row["anchor_at_ms"]
     position = row["position_ms"]
     if playing:
-        position = min(_MAX_POSITION_MS, position + max(0, now - anchor_at))
+        position = min(MAX_ROOM_POSITION_MS, position + max(0, now - anchor_at))
     position_seconds = position / 1000
     current = row["current_track"]
     track_id = str(row["current_queue_id"] or "")

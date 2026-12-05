@@ -6,6 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from wanwan.modules.catalog.models import TrackMetadata
 
+MAX_ROOM_POSITION_MS = 86_400_000
+
 
 class RoomError(RuntimeError):
     def __init__(

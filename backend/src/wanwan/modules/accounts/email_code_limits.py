@@ -76,6 +76,17 @@ class RedisEmailCodeLimiter:
         maximum = 10 if operation == "favorite-sync" else 40
         return self._reserve(operation, (("account", account_id, maximum, 60),))
 
+    def reserve_room(self, account_id: str, room_id: str | None) -> int:
+        if room_id is None:
+            return self._reserve("room-create", (("account", account_id, 10, 60),))
+        return self._reserve(
+            "room-password",
+            (
+                ("account", account_id, 30, 60),
+                ("pair", account_id + "\n" + room_id, 8, 60),
+            ),
+        )
+
     def _reserve(
         self, operation: str, limits: tuple[tuple[str, str, int, int], ...]
     ) -> int:

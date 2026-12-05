@@ -40,7 +40,10 @@ from wanwan.modules.memberships.setup import (
     MembershipWriteSettings,
     open_membership_writer,
 )
+from wanwan.modules.rooms.api import router as rooms_router
 from wanwan.modules.rooms.realtime import RealtimeDispatcher, RealtimeRooms
+from wanwan.modules.rooms.repository import RoomRepository
+from wanwan.modules.rooms.service import RoomService
 from wanwan.modules.station.api import router as station_router
 from wanwan.modules.station.models import load_snapshot
 from wanwan.modules.station.repository import StationUnavailable, read_selection
@@ -61,6 +64,7 @@ def create_app(
     favorites_endpoint: FavoritesEndpoint | None = None,
     membership_repository: MembershipRepository | None = None,
     membership_mutations: MembershipMutations | None = None,
+    room_service: RoomService | None = None,
 ) -> FastAPI:
     catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
     if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
@@ -71,6 +75,9 @@ def create_app(
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
     )
     realtime_enabled = os.environ.get("WANWAN_REALTIME_ENABLED") == "1"
+    rooms_enabled = os.environ.get("WANWAN_ROOMS_ENABLED") == "1"
+    if (rooms_enabled or room_service is not None) and not realtime_enabled:
+        raise ValueError("Shared rooms require realtime sessions")
     realtime: RealtimeRooms | None = None
     meting_settings = public_meting_settings() if catalog_token else None
     membership_writer = (
@@ -113,6 +120,12 @@ def create_app(
                             application.state.favorites_endpoint = FavoritesEndpoint(
                                 PostgresFavorites(pool), limiter.reserve_library
                             )
+                            if rooms_enabled and room_service is None:
+                                room_repository = RoomRepository(pool)
+                                await run_in_threadpool(room_repository.require_schema)
+                                application.state.room_service = RoomService(
+                                    room_repository, limiter.reserve_room
+                                )
                             if membership_reader or membership_writer is not None:
                                 application.state.membership_repository = (
                                     MembershipRepository(pool)
@@ -151,6 +164,8 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as resources:
             await resources.enter_async_context(open_storage(application))
+            if rooms_enabled and not hasattr(application.state, "room_service"):
+                raise RuntimeError("Shared rooms require PostgreSQL and Redis")
             if realtime is not None:
                 resources.push_async_callback(realtime.server.shutdown)
             if catalog_token:
@@ -196,6 +211,10 @@ def create_app(
         application.add_middleware(
             RealtimeDispatcher, transport=realtime.transport, origin=origin
         )
+    if room_service is not None:
+        application.state.room_service = room_service
+    if rooms_enabled or room_service is not None:
+        application.include_router(rooms_router)
     if account_session_endpoint is not None or configured_sessions:
         application.include_router(account_session_router)
     if favorites_endpoint is not None:

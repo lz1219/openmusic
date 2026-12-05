@@ -1,3 +1,4 @@
+from asyncio import Lock
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 
@@ -5,12 +6,15 @@ import socketio
 from fastapi import FastAPI
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from wanwan.modules.accounts.device_proof import DeviceProofError, verify_device_proof
 from wanwan.modules.accounts.email_auth import EmailAccount, EmailAuthError
 from wanwan.modules.accounts.session_api import ACCESS_COOKIE, AccountSessionEndpoint
 from wanwan.modules.accounts.sessions import AccountSession, AccountSessionError
+from wanwan.modules.rooms.models import JoinRoom, RoomActor, RoomError
+from wanwan.modules.rooms.service import RoomService
 
 _SOCKET_PATH = "/socket.io"
 _AUTH_ERRORS = (AccountSessionError, DeviceProofError, EmailAuthError)
@@ -22,6 +26,7 @@ class RealtimeIdentity:
     room_user_id: str
     session_id: str
     access_token: str = field(repr=False)
+    nickname: str = field(compare=False)
 
 
 class RealtimeRooms:
@@ -29,6 +34,7 @@ class RealtimeRooms:
         self._app = app
         self.server = socketio.AsyncServer(
             async_mode="asgi",
+            async_handlers=False,
             cors_allowed_origins=[origin],
             ping_interval=10,
             ping_timeout=60,
@@ -52,7 +58,7 @@ class RealtimeRooms:
             raise socketio.exceptions.ConnectionRefusedError(
                 "账户会话不可用，请重新登录", {"code": error.code}
             ) from None
-        await self.server.save_session(sid, {"identity": identity})
+        await self.server.save_session(sid, {"identity": identity, "room_lock": Lock()})
 
     def _verify(self, token: str, proof: object) -> RealtimeIdentity:
         sessions = self._auth.sessions
@@ -78,32 +84,89 @@ class RealtimeRooms:
         if profile is None or not profile.account.room_user_id:
             raise AccountSessionError("ACCOUNT_IDENTITY_MISMATCH")
         account: EmailAccount = profile.account
-        return RealtimeIdentity(account.id, account.room_user_id, session.id, token)
+        return RealtimeIdentity(
+            account.id, account.room_user_id, session.id, token, account.nickname
+        )
 
     async def authorized(self, sid: str) -> RealtimeIdentity:
-        current = await self.server.get_session(sid)
+        current = await self._connected_session(sid)
         identity: RealtimeIdentity = current["identity"]
-        await run_in_threadpool(self._revalidate, identity)
-        return identity
+        return await run_in_threadpool(self._revalidate, identity)
 
-    def _revalidate(self, identity: RealtimeIdentity) -> None:
-        session = self._auth.sessions.inspect(identity.access_token)
-        if (
-            session is None
-            or self._identity(session, identity.access_token) != identity
-        ):
+    async def _connected_session(self, sid: str) -> dict:
+        if not self.server.manager.is_connected(sid, "/"):
             raise AccountSessionError("ACCOUNT_SESSION_INVALID")
-
-    async def join_room(self, sid: str, _payload: object = None) -> dict:
         try:
-            await self.authorized(sid)
+            return await self.server.get_session(sid)
+        except KeyError:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID") from None
+
+    def _revalidate(self, identity: RealtimeIdentity) -> RealtimeIdentity:
+        session = self._auth.sessions.inspect(identity.access_token)
+        if session is None:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+        current = self._identity(session, identity.access_token)
+        if current != identity:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+        return current
+
+    async def join_room(self, sid: str, payload: object = None) -> dict:
+        try:
+            session = await self._connected_session(sid)
+            async with session["room_lock"]:
+                return await self._join_room(sid, payload)
         except _AUTH_ERRORS as error:
-            return {"success": False, "code": error.code, "error": "账户会话不可用"}
-        return {"success": False, "code": "ROOM_NOT_FOUND", "error": "房间不存在"}
+            return {
+                "success": False,
+                "code": error.code,
+                "error": "账户会话不可用",
+                "needsSession": True,
+            }
+
+    async def _join_room(self, sid: str, payload: object) -> dict:
+        identity = await self.authorized(sid)
+        service: RoomService | None = getattr(self._app.state, "room_service", None)
+        if service is None:
+            return {"success": False, "code": "ROOM_NOT_FOUND", "error": "房间不存在"}
+        try:
+            entry = JoinRoom.model_validate(payload)
+            actor = RoomActor(
+                identity.account_id, identity.room_user_id, identity.nickname
+            )
+            response = await run_in_threadpool(service.join, actor, entry, sid)
+        except ValidationError:
+            return {
+                "success": False,
+                "code": "ROOM_INPUT_INVALID",
+                "error": "房间信息无效",
+            }
+        except RoomError as error:
+            failure = {"success": False, "code": error.code, "error": str(error)}
+            if error.code in {"ROOM_PASSWORD_REQUIRED", "ROOM_PASSWORD_INCORRECT"}:
+                failure["needsPassword"] = True
+            if error.retry_after:
+                failure["retryAfterSec"] = error.retry_after
+            return failure
+        next_group = "room:" + entry.room_id
+        await run_in_threadpool(self._revalidate, identity)
+        state = await self._connected_session(sid)
+        current_group = state.get("room")
+        if current_group != next_group:
+            await self.server.enter_room(sid, next_group)
+            if current_group:
+                await self.server.leave_room(sid, current_group)
+            state["room"] = next_group
+        return response
 
     async def leave_room(self, sid: str, _payload: object = None) -> dict:
         try:
-            await self.authorized(sid)
+            session = await self._connected_session(sid)
+            async with session["room_lock"]:
+                state = await self._connected_session(sid)
+                group = state.pop("room", None)
+                if group:
+                    await self.server.leave_room(sid, group)
+                await self.authorized(sid)
         except _AUTH_ERRORS as error:
             return {"success": False, "code": error.code, "error": "账户会话不可用"}
         return {"success": True}

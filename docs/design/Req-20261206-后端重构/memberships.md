@@ -14,3 +14,9 @@ T9 的账号会员存于旧 Redis `openmusic:account:music:<账号>`，每个平
 
 - 用 Node 生成的带轮换密钥的合成凭证测试跨语言重封，错误账号、平台、密文或密钥均拒绝。真实 PostgreSQL 验证重复导入、冲突回滚、墓碑和凭证列密文写入。
 - 后续接入 Meting 授权和撤销时，独立记录待确认的远端操作及重试状态。撤销状态停止给新请求选用。验证远端撤销后的播放行为、试听或完整播放差异以及中断后对账。只有确认不存在双写或丢失撤销，才切换共享入口。
+
+## Meting 贡献与撤销协议
+
+适配器使用单一明确配置的管理上游和服务间签名，签名绑定实际 POST 正文。贡献调用 `/admin/contribute`，请求必须带已持久化、可重用的撤销令牌。旧 Node 账号分享第一次可能发送空令牌，而此版 Meting 要求 16 至 64 位字母、数字、连字符或下划线。撤销仅把 `/admin/contributions/revoke` 对指定令牌明确返回的不存在视为已经撤销，其他 404 保留待人工核对。 [Meting API 固定版本](https://github.com/qq01-hub/OpenMusic-Meting-API/blob/82c14785e969e7d49695e1a4ab9a113b3bd47578/src/admin/api.js#L3088)
+
+超时、5xx、非预期重定向、畸形成功响应及返回令牌不一致属于结果待核对，适配器不会自动重发 POST。Meting 会按平台与平台用户账号去重，并可以覆盖原撤销令牌。正式接入前需验证池归属，防止同一个第三方账号从首页、旧房间或另一个站内账号重复贡献后改变撤销权限。账号私有凭证与房间授权分别处理。 [Meting 存储固定版本](https://github.com/qq01-hub/OpenMusic-Meting-API/blob/82c14785e969e7d49695e1a4ab9a113b3bd47578/src/admin/store.js)

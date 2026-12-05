@@ -10,3 +10,5 @@ T3 从旧 Node 的 Socket.IO 契约建立可重复的隔离基线，供 T10 的 
 | 操作授权 | 普通成员在房规关闭控制时不能调进度或切歌。只读成员可接收状态，不能点歌和聊天。注销后旧连接失去写权限。拒绝场景同时验证对端状态和广播。 |
 
 Node 基线与候选记录分开。优先复用 `server/roomOwnership.test.js`、`server/socketSessionCache.test.js` 和 `client/src/lib/socketSessionRefresh.test.ts`。模块测试用于快速回归，双端联调另行保存运行证据。正式容量验收还要比较相同 Linux 资源限额下的握手、重连和播放负载。
+
+从仓库根目录运行 `node server/scripts/smokeRoomRealtime.mjs --help` 查看回环联调步骤。使用独立 Redis、两个合成账号和预置曲目，分别给 WebSocket 与 polling 准备测试房间。会话材料只从标准输入传入，每次握手需新设备证明。夹具会写入预置房间，跑完后由隔离环境重置数据。

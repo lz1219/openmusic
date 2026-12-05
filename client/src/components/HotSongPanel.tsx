@@ -312,18 +312,14 @@ export default memo(function HotSongPanel({
 
     void load();
 
-    // 平台热榜定时刷新；网易按日缓存，无需轮询
-    let timer: number | undefined;
-    if (source === 'platform') {
-      timer = window.setInterval(() => {
-        if (isHostPageHidden()) return;
-        void load(true);
-      }, 30_000);
-    }
+    const timer = window.setInterval(() => {
+      if (isHostPageHidden()) return;
+      void load(true);
+    }, source === 'platform' ? 30_000 : 60_000);
 
     return () => {
       cancelled = true;
-      if (timer) window.clearInterval(timer);
+      window.clearInterval(timer);
     };
   }, [source, neteaseEnabled]);
 

@@ -50,7 +50,7 @@ type CacheEntry = {
 };
 
 let memoryCache: CacheEntry | null = null;
-let inflight: Promise<NeteaseToplistResult> | null = null;
+const inflight = new Map<number, Promise<NeteaseToplistResult>>();
 
 function chinaDayBucket(now = Date.now()): string {
   return String(Math.floor((now + TZ_OFFSET_MS) / DAY_MS));
@@ -94,13 +94,22 @@ function getFreshCache(limit: number): CacheEntry | null {
 // 模块加载时先把 localStorage 灌进内存，进房首帧即可命中
 getFreshCache(200);
 
-async function fetchNeteaseHotToplist(limit: number): Promise<NeteaseToplistResult> {
+async function fetchNeteaseHotToplist(limit: number) {
+  const requestedBucket = chinaDayBucket();
   const res = await fetchWithTimeout(`/api/music/toplist/netease?limit=${limit}`);
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error((data as { error?: string }).error || '获取热榜失败');
   }
-  return res.json();
+  const date = res.headers.get('X-Wanwan-Toplist-Date');
+  const fresh = res.headers.get('X-Wanwan-Toplist-Fresh');
+  const bucket = date === null && fresh === null
+    ? requestedBucket
+    : fresh === '1' && date !== null
+      ? chinaDayBucket(Date.parse(`${date}T00:00:00+08:00`))
+      : null;
+  const data: NeteaseToplistResult = await res.json();
+  return { data, bucket };
 }
 
 /** 同步读取当日缓存（有则立刻渲染，避免进房再转圈） */
@@ -116,23 +125,17 @@ export async function getNeteaseHotToplist(limit = 200): Promise<NeteaseToplistR
       : cached.data;
   }
 
-  if (inflight) return inflight;
+  const existing = inflight.get(limit);
+  if (existing) return existing;
 
-  inflight = (async () => {
-    try {
-      const data = await fetchNeteaseHotToplist(limit);
-      const entry: CacheEntry = {
-        bucket: chinaDayBucket(),
-        limit,
-        data,
-      };
+  const request = fetchNeteaseHotToplist(limit).then(({ data, bucket }) => {
+    if (bucket === chinaDayBucket() && !getFreshCache(limit)) {
+      const entry = { bucket, limit, data };
       memoryCache = entry;
       writePersistedCache(entry);
-      return data;
-    } finally {
-      inflight = null;
     }
-  })();
-
-  return inflight;
+    return data;
+  }).finally(() => inflight.delete(limit));
+  inflight.set(limit, request);
+  return request;
 }

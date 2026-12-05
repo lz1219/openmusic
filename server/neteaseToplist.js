@@ -206,6 +206,36 @@ async function loadToplistCached() {
 }
 
 export async function fetchNeteaseHotToplist(limit = 200) {
-  const data = await loadToplistCached();
-  return sliceToplist(data, limit);
+  const { data } = await fetchNeteaseHotToplistResponse(limit);
+  return data;
+}
+
+export async function fetchNeteaseHotToplistResponse(limit = 200) {
+  const origin = process.env.WANWAN_CATALOG_ORIGIN?.trim();
+  if (!origin) return { data: sliceToplist(await loadToplistCached(), limit) };
+
+  const base = new URL(origin);
+  const token = process.env.WANWAN_INTERNAL_CATALOG_TOKEN?.trim();
+  if (!['https:', 'http:'].includes(base.protocol) || base.href !== `${base.origin}/`
+      || !token || !/^[\x21-\x7e]{32,}$/.test(token)) {
+    throw new Error('热榜候选服务配置无效');
+  }
+  const response = await fetch(new URL('/internal/catalog/netease-hot', base), {
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('热榜候选服务暂不可用');
+  }
+  const date = response.headers.get('X-Wanwan-Toplist-Date');
+  const fresh = response.headers.get('X-Wanwan-Toplist-Fresh');
+  const data = await response.json();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !['0', '1'].includes(fresh)
+      || data?.id !== HOT_TOPLIST_ID || typeof data.name !== 'string'
+      || !Array.isArray(data.songs) || data.songs.length === 0 || data.songs.length > 200) {
+    throw new Error('热榜候选服务返回无效榜单');
+  }
+  return { data: sliceToplist(data, limit), date, fresh };
 }

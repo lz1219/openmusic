@@ -10,6 +10,8 @@ T9 首批选择网易热歌榜 `3778678`。现有客户端使用 `GET /api/music
 
 候选私网路由为 `GET /internal/catalog/netease-hot`。设置 `WANWAN_INTERNAL_CATALOG_TOKEN` 后才启用，以 `Authorization: Bearer` 校验调用者，部署时限制在内网或本机。正文沿用榜单形状并始终禁止代理缓存，用 `X-Wanwan-Toplist-Date`、`X-Wanwan-Toplist-Updated-At`、`X-Wanwan-Toplist-Fresh` 传递快照元信息。后续 Node 转发时对过期快照的浏览器持久缓存单独处理。
 
+旧 Node 用 `WANWAN_CATALOG_ORIGIN` 选择候选，向固定私有路径传送独立令牌，禁止重定向。启用后候选失败对外返回 502，撤销环境配置并重启 Node 可切回旧取数器。旧入口继续执行身份、音源、限流、切片和过滤。浏览器可以展示宽限期的旧快照，只缓存属于当日的成功快照。可见的房间热榜每分钟重查，已有当日缓存时直接命中。
+
 ## 验收
 
 - 使用旧 Node 固定响应和 HTML 样本核对两种解析路径、排序和结果字段。空榜、坏 HTML、超时、429 与非成功响应均保留快照的成功时间。

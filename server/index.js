@@ -224,7 +224,7 @@ import {
 } from './permanentApplication.js';
 import { importNeteasePlaylist, importQqPlaylist, importKugouPlaylist, importQishuiPlaylist, fetchNeteasePlaylistMetas } from './playlistImport.js';
 import { resolveSongShareLink } from './songShareLink.js';
-import { fetchNeteaseHotToplist } from './neteaseToplist.js';
+import { fetchNeteaseHotToplistResponse } from './neteaseToplist.js';
 import { createNeteasePlaylistSearchHandler } from './neteasePlaylistSearch.js';
 import { getHotSongs } from './songHotRank.js';
 import { fetchMusicSuggestions } from './musicSuggestions.js';
@@ -1736,7 +1736,11 @@ app.get('/api/music/toplist/netease', async (req, res) => {
   }
   const limit = parseInt(String(req.query.limit || ''), 10);
   try {
-    const data = await fetchNeteaseHotToplist(Number.isFinite(limit) ? limit : 200);
+    const { data, date, fresh } = await fetchNeteaseHotToplistResponse(Number.isFinite(limit) ? limit : 200);
+    if (date) {
+      res.setHeader('X-Wanwan-Toplist-Date', date);
+      res.setHeader('X-Wanwan-Toplist-Fresh', fresh);
+    }
     res.json(filterSongPayloadByArtist(data, getRuntimeConfig().blockedArtistKeywords));
   } catch (err) {
     console.error('Netease toplist error:', err.message);

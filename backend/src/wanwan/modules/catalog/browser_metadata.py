@@ -14,6 +14,28 @@ _MAX_SAFE_INTEGER = 2**53 - 1
 
 def catalog_songs(body: bytes, *, single: bool = False) -> list[dict]:
     """Project Meting JSON onto the browser's NetEase song fields."""
+    rows = _song_rows(body, single=single)
+    songs = []
+    for row in rows[:1] if single else rows:
+        if not isinstance(row, dict) or row.get("success") is False or row.get("error"):
+            raise MetingCatalogUnavailable("Meting returned an invalid song row")
+        if song := _normalize_song(row):
+            songs.append(song)
+    return songs
+
+
+def imported_playlist_songs(body: bytes) -> tuple[list[dict], int]:
+    rows = _song_rows(body)
+    songs = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("success") is False or row.get("error"):
+            continue
+        if song := _normalize_song(row):
+            songs.append({**song, "source": "netease"})
+    return songs, len(rows)
+
+
+def _song_rows(body: bytes, *, single: bool = False) -> list:
     try:
         payload = json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -22,35 +44,33 @@ def catalog_songs(body: bytes, *, single: bool = False) -> list[dict]:
         payload = [payload]
     if not isinstance(payload, list):
         raise MetingCatalogUnavailable("Meting did not return a song array")
+    return payload
 
-    songs = []
-    for row in payload[:1] if single else payload:
-        if not isinstance(row, dict) or row.get("success") is False or row.get("error"):
-            raise MetingCatalogUnavailable("Meting returned an invalid song row")
-        song_id = _song_id(row)
-        if not song_id:
-            continue
-        song = {
-            "id": song_id,
-            "name": _text(row.get("name")) or _text(row.get("title")) or "未知歌曲",
-            "artist": _artist(row),
-            "album": _text(row.get("album")) or _text(row.get("album_name")),
-            "pic": next(
-                (
-                    url
-                    for key in ("pic", "cover", "album_pic")
-                    if (url := safe_netease_cover(_text(row.get(key))))
-                ),
-                "",
+
+def _normalize_song(row: dict) -> dict | None:
+    song_id = _song_id(row)
+    if not song_id:
+        return None
+    song = {
+        "id": song_id,
+        "name": _text(row.get("name")) or _text(row.get("title")) or "未知歌曲",
+        "artist": _artist(row),
+        "album": _text(row.get("album")) or _text(row.get("album_name")),
+        "pic": next(
+            (
+                url
+                for key in ("pic", "cover", "album_pic")
+                if (url := safe_netease_cover(_text(row.get(key))))
             ),
-        }
-        raw_duration = row.get("duration")
-        if raw_duration is None:
-            raw_duration = row.get("dt")
-        if (duration := _duration(raw_duration)) is not None:
-            song["duration"] = duration
-        songs.append(song)
-    return songs
+            "",
+        ),
+    }
+    raw_duration = row.get("duration")
+    if raw_duration is None:
+        raw_duration = row.get("dt")
+    if (duration := _duration(raw_duration)) is not None:
+        song["duration"] = duration
+    return song
 
 
 def _song_id(row: dict) -> str:

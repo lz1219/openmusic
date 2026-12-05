@@ -106,6 +106,7 @@ class RedisEmailCodeLimiter:
             "query": ("account", 120),
             "cover": ("source", 240),
             "audio": ("account", 240),
+            "playlist": ("account", 12),
         }[scope]
         return self._reserve(f"catalog-{scope}", ((kind, principal, maximum, 60),))
 

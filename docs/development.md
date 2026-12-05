@@ -60,6 +60,8 @@ V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.impor
 
 独立浏览器入口使用设备会话配置、同一个候选 Redis 和 Meting 配置，并设置 `WANWAN_BROWSER_CATALOG_ENABLED=1`。Web 反代把 `/api/meting`、`/api/music/sources`、`/api/music/toplist/netease` 和 `/api/music/stream/` 指向 Python。浏览器应访问与 `WANWAN_AUTH_ORIGIN` 相同的 HTTPS 源。音频路径应跳过代理缓存，并在入口和应用访问日志中省略路径尾部的设备凭据，例如运行 Uvicorn 时使用 `--no-access-log`。关闭浏览器开关并重启即可撤下这组入口，私网路由仍由其独立令牌控制。隔离候选仅启用网易公开曲目。 [浏览器音源设计](design/Req-20261206-后端重构/catalog.md#python-浏览器音源入口)
 
+同一浏览器开关也开放网易歌单搜索、`/api/music/playlist/import` 和 `/api/music/netease/playlists/meta`。反代须把两个新增路径转给 Python。可用逗号分隔的 `WANWAN_CURATED_NETEASE_PLAYLIST_IDS` 配置定期刷新的网易详情 ID，留空关闭定时快照并使用即时查询。未设置时按 Web 自带的四个推荐榜单刷新。此配置控制服务端刷新范围，推荐页面的固定显示顺序仍由客户端维护。 [外部歌单设计](design/Req-20261206-后端重构/catalog.md#外部歌单的搜索导入和刷新)
+
 ### 旧会员凭证演练
 
 Flyway 升级至 V5 后，将已授权演练的账号 ID 经标准输入传给 `uv run --locked python -m wanwan.modules.memberships.import_legacy`。配置使用 `WANWAN_LEGACY_REDIS_URL`、`WANWAN_DATABASE_URL`、逗号分隔的 `WANWAN_LEGACY_MEMBERSHIP_KEYS`、新 `WANWAN_MEMBERSHIP_KEY` 与其 `WANWAN_MEMBERSHIP_KEY_ID`。密钥可用 32 字节的十六进制或 Base64 表示，使用受限环境注入。命令仅打印数量和概括错误。启用设备会话并设置 `WANWAN_MEMBERSHIP_READER_ENABLED=1` 后可走签名列表核对。 [会员迁移设计](design/Req-20261206-后端重构/memberships.md)

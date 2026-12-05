@@ -158,6 +158,7 @@ export default memo(function RecommendedPlaylistsPanel({
     () => cached?.neteasePlaylists ?? CURATED_NETEASE,
   );
   const [qqPlaylists, setQqPlaylists] = useState(() => cached?.qqPlaylists ?? []);
+  const [updatedAt, setUpdatedAt] = useState(() => cached?.curatedUpdatedAt);
   const [loading, setLoading] = useState(() => !cached);
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const onSelectPlaylistRef = useRef(onSelectPlaylist);
@@ -174,6 +175,7 @@ export default memo(function RecommendedPlaylistsPanel({
         if (cancelled) return;
         setNeteasePlaylists(data.neteasePlaylists);
         setQqPlaylists(data.qqPlaylists);
+        setUpdatedAt(data.curatedUpdatedAt);
       } catch {
         if (!cancelled && !peekRecommendedPlaylists()) {
           const fallback = getRecommendedPlaylistsFallback();
@@ -198,6 +200,14 @@ export default memo(function RecommendedPlaylistsPanel({
       setLoadingKey(null);
     });
   }, []);
+
+  const updatedLabel = updatedAt && (
+    <time className="ml-auto text-[10px] text-netease-muted" dateTime={updatedAt}>
+      网易榜单更新 {new Intl.DateTimeFormat('zh-CN', {
+        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+      }).format(new Date(updatedAt))}
+    </time>
+  );
 
   const renderPlaylistHorizontalScroll = () => {
     const curated = neteasePlaylists.slice(0, CURATED_COUNT);
@@ -273,6 +283,7 @@ export default memo(function RecommendedPlaylistsPanel({
         <div className="flex flex-shrink-0 items-center gap-1.5 border-b border-netease-border/50 px-3 py-2">
           <Sparkles className="h-3.5 w-3.5 text-sky-400" />
           <h2 className="text-xs font-medium">热榜歌单</h2>
+          {updatedLabel}
         </div>
         <div className="overflow-x-auto p-2">
           {loading ? <PlaylistSkeleton compact /> : renderPlaylistHorizontalScroll()}
@@ -284,6 +295,7 @@ export default memo(function RecommendedPlaylistsPanel({
   if (hideHeader) {
     return (
       <div className="px-3 py-3 pb-4">
+        {updatedLabel && <p className="mb-2 text-right">{updatedLabel}</p>}
         {renderPlaylistGrid()}
       </div>
     );
@@ -294,6 +306,7 @@ export default memo(function RecommendedPlaylistsPanel({
       <div className="flex flex-shrink-0 items-center gap-1.5 border-t border-netease-border/50 px-4 py-1.5 lg:border-t-0">
         <Sparkles className="h-4 w-4 text-sky-400" />
         <h2 className="text-sm font-medium">热榜歌单</h2>
+        {updatedLabel}
       </div>
 
       <div className="room-modal-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2">

@@ -77,6 +77,13 @@ class PublicMetingCatalog:
         _validate_browser_parameters(parameters)
         return await self._read("song", parameters, account_id)
 
+    async def search_playlists(self, keyword: str, account_id: str) -> bytes:
+        return await self._read("search_playlist", {"id": keyword}, account_id)
+
+    async def playlist(self, playlist_id: str, account_id: str) -> bytes:
+        _validate_browser_parameters({"id": playlist_id})
+        return await self._read("playlist", {"id": playlist_id}, account_id)
+
     async def picture(self, parameters: dict[str, str]) -> CatalogPicture:
         _validate_browser_parameters(parameters, picture=True)
         async with self._response("pic", parameters, "") as response:

@@ -53,9 +53,12 @@ export const CURATED_COUNT = CURATED_NETEASE.length;
 export type RecommendedPlaylistsData = {
   neteasePlaylists: PlaylistSearchItem[];
   qqPlaylists: PlaylistSearchItem[];
+  curatedUpdatedAt?: string;
+  curatedFresh?: boolean;
 };
 
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const RETRY_TTL_MS = 60 * 1000;
 
 let cache: { data: RecommendedPlaylistsData; expires: number } | null = null;
 let inflight: Promise<RecommendedPlaylistsData> | null = null;
@@ -80,8 +83,13 @@ function mergePlaylistMeta(
 }
 
 async function loadRecommendedPlaylists(): Promise<RecommendedPlaylistsData> {
+  let curatedUpdatedAt: string | undefined;
+  let curatedFresh: boolean | undefined;
   const [curatedMetaResult, neteaseSearchResult, qqSearchResult] = await Promise.allSettled([
-    fetchNeteasePlaylistMetas(CURATED_NETEASE.map((item) => item.id)),
+    fetchNeteasePlaylistMetas(CURATED_NETEASE.map((item) => item.id), (updatedAt, fresh) => {
+      curatedUpdatedAt = updatedAt;
+      curatedFresh = fresh;
+    }),
     searchNeteasePlaylists(NETEASE_RECOMMEND_KEYWORD, 1, NETEASE_EXTRA_LIMIT + 4),
     searchTencentPlaylists(QQ_RECOMMEND_KEYWORD, 1, QQ_EXTRA_LIMIT + 4),
   ]);
@@ -107,6 +115,8 @@ async function loadRecommendedPlaylists(): Promise<RecommendedPlaylistsData> {
   return {
     neteasePlaylists: [...curated, ...neteaseExtras],
     qqPlaylists: qqItems,
+    curatedUpdatedAt,
+    curatedFresh,
   };
 }
 
@@ -122,7 +132,9 @@ export async function getRecommendedPlaylists(): Promise<RecommendedPlaylistsDat
 
   inflight = loadRecommendedPlaylists()
     .then((data) => {
-      cache = { data, expires: Date.now() + CACHE_TTL_MS };
+      const ttl = data.curatedFresh === false || (!data.curatedUpdatedAt && data.neteasePlaylists.length === CURATED_COUNT)
+        ? RETRY_TTL_MS : CACHE_TTL_MS;
+      cache = { data, expires: Date.now() + ttl };
       return data;
     })
     .finally(() => {

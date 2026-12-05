@@ -12,11 +12,58 @@ from wanwan.infrastructure.providers.meting_catalog import (
     MetingCatalogSettings,
     PublicMetingCatalog,
 )
+from wanwan.infrastructure.providers.netease_playlists import (
+    PLAYLIST_ID,
+    NeteasePlaylistDetails,
+)
 from wanwan.infrastructure.providers.netease_toplist import (
     ToplistUpstreamError,
     load_toplist,
 )
+from wanwan.modules.catalog.playlist_snapshots import PlaylistSnapshots
 from wanwan.modules.catalog.snapshot import RETRY_SECONDS, ToplistSnapshotService
+
+_DEFAULT_CURATED_IDS = "3778678,19723756,2250011882,3779629"
+
+
+def curated_playlist_ids() -> tuple[str, ...]:
+    raw_ids = os.environ.get(
+        "WANWAN_CURATED_NETEASE_PLAYLIST_IDS", _DEFAULT_CURATED_IDS
+    )
+    if not raw_ids.strip():
+        return ()
+    ids = tuple(item.strip() for item in raw_ids.split(","))
+    if (
+        len(ids) > 12
+        or len(set(ids)) != len(ids)
+        or any(not PLAYLIST_ID.fullmatch(item) for item in ids)
+    ):
+        raise ValueError("Invalid WANWAN_CURATED_NETEASE_PLAYLIST_IDS")
+    return ids
+
+
+@asynccontextmanager
+async def open_playlist_details() -> AsyncIterator[NeteasePlaylistDetails]:
+    async with httpx2.AsyncClient(
+        trust_env=False,
+        limits=httpx2.Limits(max_connections=3, max_keepalive_connections=2),
+    ) as client:
+        yield NeteasePlaylistDetails(client)
+
+
+@asynccontextmanager
+async def open_curated_playlists(
+    ids: tuple[str, ...], details: NeteasePlaylistDetails
+) -> AsyncIterator[PlaylistSnapshots]:
+    snapshots = PlaylistSnapshots(ids, details.read_many)
+    scheduler = asyncio.create_task(_refresh_on_schedule(snapshots))
+    try:
+        yield snapshots
+    finally:
+        scheduler.cancel()
+        with suppress(asyncio.CancelledError):
+            await scheduler
+        await snapshots.close()
 
 
 def public_meting_settings() -> MetingCatalogSettings | None:
@@ -75,7 +122,9 @@ def _load_with_client() -> Mapping[str, object]:
         raise OSError("Netease toplist is unavailable") from error
 
 
-async def _refresh_on_schedule(service: ToplistSnapshotService) -> None:
+async def _refresh_on_schedule(
+    service: ToplistSnapshotService | PlaylistSnapshots,
+) -> None:
     while True:
         await asyncio.sleep(RETRY_SECONDS)
         await service.refresh_if_due()

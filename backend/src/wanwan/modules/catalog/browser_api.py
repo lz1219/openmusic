@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from collections.abc import Callable
@@ -7,18 +8,30 @@ import httpx2
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from wanwan.infrastructure.providers.meting_catalog import (
     MetingCatalogUnavailable,
     PublicMetingCatalog,
     is_missing_playback,
 )
+from wanwan.infrastructure.providers.netease_playlists import (
+    PLAYLIST_ID,
+    NeteasePlaylistDetails,
+    NeteasePlaylistUnavailable,
+    parse_playlist_id,
+    playlist_search_items,
+)
 from wanwan.modules.accounts.device_proof import DeviceProofError
+from wanwan.modules.accounts.email_code_api import AuthRequestError, read_auth_request
 from wanwan.modules.accounts.email_verification import VerificationUnavailable
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint
 from wanwan.modules.accounts.sessions import AccountSessionError
 from wanwan.modules.catalog.api import _valid_paging
-from wanwan.modules.catalog.browser_metadata import catalog_songs
+from wanwan.modules.catalog.browser_metadata import (
+    catalog_songs,
+    imported_playlist_songs,
+)
 from wanwan.modules.catalog.lyrics import (
     normalize_plain_lyrics,
     normalize_structured_lyrics,
@@ -31,6 +44,10 @@ from wanwan.modules.catalog.media import (
     stream_netease_media,
 )
 from wanwan.modules.catalog.playback import normalize_netease_playback
+from wanwan.modules.catalog.playlist_snapshots import (
+    PlaylistSnapshots,
+    PlaylistSnapshotsUnavailable,
+)
 from wanwan.modules.catalog.snapshot import (
     MAX_SONGS,
     ToplistSnapshotService,
@@ -46,6 +63,7 @@ _COVER = {
 }
 _QUERY_PARAMETERS = {
     "search": {"page", "offset", "limit"},
+    "search_playlist": set(),
     "song": set(),
     "pic": {"size"},
     "lrc": {"format"},
@@ -67,6 +85,13 @@ _NETEASE_SOURCE = {
 class CatalogRateLimited(RuntimeError):
     def __init__(self, retry_after: int) -> None:
         self.retry_after = retry_after
+
+
+class PlaylistImportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    platform: str = Field(min_length=1, max_length=16)
+    input: str = Field(min_length=1, max_length=4096)
 
 
 async def _reserve(request: Request, scope: str, principal: str) -> None:
@@ -106,6 +131,8 @@ def _valid_query(operation: str, params: dict[str, str]) -> bool:
     identifier = params.get("id", "")
     if operation == "search":
         return 0 < len(identifier.strip()) <= 120 and _valid_paging(params)
+    if operation == "search_playlist":
+        return 0 < len(identifier.strip()) <= 120
     if operation == "lrc":
         return bool(_LYRIC.fullmatch(identifier)) and params.get("format") in (
             None,
@@ -161,6 +188,11 @@ async def meting(request: Request) -> Response:
                 "X-OpenMusic-Upstream-Page": sha256(body).hexdigest(),
             }
             return JSONResponse(catalog_songs(body), headers=headers)
+        if operation == "search_playlist":
+            body = await service.search_playlists(
+                params["id"].strip(), session.account_id
+            )
+            return JSONResponse(playlist_search_items(body), headers=_PRIVATE)
         if operation == "song":
             body = await service.song(params, session.account_id)
             return JSONResponse(catalog_songs(body, single=True), headers=_PRIVATE)
@@ -196,7 +228,7 @@ async def meting(request: Request) -> Response:
         VerificationUnavailable,
     ) as error:
         return _catalog_error(error)
-    except MetingCatalogUnavailable:
+    except (MetingCatalogUnavailable, NeteasePlaylistUnavailable):
         return _error("音乐源暂不可用", 502)
     except MediaUnavailable:
         return _error("音频服务暂不可用", 503)
@@ -235,11 +267,104 @@ async def stream_media(ticket: str, request: Request) -> Response:
         return _error("音频暂不可用", 502)
 
 
-async def _authorize_catalog_read(request: Request) -> None:
+async def _authorize_catalog_read(request: Request, scope: str = "query") -> None:
     session = await run_in_threadpool(
         _auth(request).require_signed_session, request, b""
     )
-    await _reserve(request, "query", session.account_id)
+    await _reserve(request, scope, session.account_id)
+
+
+@router.get("/music/netease/playlists/meta")
+async def netease_playlist_details(request: Request) -> Response:
+    params = request.query_params
+    if len(params.multi_items()) > 1 or params.keys() - {"ids"}:
+        return _error("歌单参数无效", 400)
+    raw_ids = params.get("ids", "").split(",") if params.get("ids") else []
+    if len(raw_ids) > 12 or any(not PLAYLIST_ID.fullmatch(item) for item in raw_ids):
+        return _error("歌单参数无效", 400)
+    try:
+        await _authorize_catalog_read(request, "playlist")
+    except (
+        AccountSessionError,
+        DeviceProofError,
+        CatalogRateLimited,
+        VerificationUnavailable,
+    ) as error:
+        return _catalog_error(error)
+
+    ids = tuple(dict.fromkeys(raw_ids))
+    curated_ids = request.app.state.curated_playlist_ids
+    snapshots: PlaylistSnapshots | None = request.app.state.curated_playlist_snapshots
+    details: NeteasePlaylistDetails = request.app.state.netease_playlist_details
+    headers = dict(_PRIVATE)
+    results = {}
+    if snapshots is not None and curated_ids.intersection(ids):
+        try:
+            snapshot = await snapshots.read()
+        except PlaylistSnapshotsUnavailable:
+            pass
+        else:
+            results.update((item["id"], item) for item in snapshot.items)
+            headers["X-Wanwan-Playlists-Updated-At"] = snapshot.updated_at.isoformat()
+            headers["X-Wanwan-Playlists-Fresh"] = "1" if snapshot.fresh else "0"
+    if other := tuple(item for item in ids if item not in curated_ids):
+        results.update((item["id"], item) for item in await details.read_many(other))
+    available = [results[item] for item in ids if item in results]
+    if ids and not available:
+        return _error("获取歌单信息失败", 502)
+    return JSONResponse({"playlists": available}, headers=headers)
+
+
+@router.post("/music/playlist/import")
+async def import_playlist(request: Request) -> Response:
+    auth = _auth(request)
+    try:
+        body, _ = await read_auth_request(request, auth.origin, max_body_bytes=8192)
+        session = await run_in_threadpool(auth.require_signed_session, request, body)
+        await _reserve(request, "playlist", session.account_id)
+        payload = PlaylistImportBody.model_validate_json(body)
+    except AuthRequestError as error:
+        return error.response()
+    except (
+        AccountSessionError,
+        DeviceProofError,
+        CatalogRateLimited,
+        VerificationUnavailable,
+    ) as error:
+        return _catalog_error(error)
+    except ValidationError:
+        return _error("歌单导入参数无效", 400)
+    if payload.platform != "netease":
+        return _error("该平台暂未接入歌单导入", 503)
+    playlist_id = parse_playlist_id(payload.input)
+    if playlist_id is None:
+        return _error("无法识别网易歌单链接，请粘贴完整分享链接", 400)
+    service: PublicMetingCatalog = request.app.state.meting_catalog
+    details: NeteasePlaylistDetails = request.app.state.netease_playlist_details
+    try:
+        body, meta = await asyncio.gather(
+            service.playlist(playlist_id, session.account_id),
+            details.read(playlist_id),
+            return_exceptions=True,
+        )
+        if isinstance(body, BaseException):
+            raise body
+        if isinstance(meta, BaseException):
+            raise meta
+        songs, total = imported_playlist_songs(body)
+    except (MetingCatalogUnavailable, NeteasePlaylistUnavailable):
+        return _error("网易歌单暂不可用", 502)
+    return JSONResponse(
+        {
+            "name": meta["name"] if meta else "网易歌单",
+            "playlistId": playlist_id,
+            "source": "netease",
+            "songs": songs,
+            "total": total,
+            "failed": total - len(songs),
+        },
+        headers=_PRIVATE,
+    )
 
 
 @router.get("/music/sources")

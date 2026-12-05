@@ -28,8 +28,11 @@ from wanwan.modules.catalog.api import router as catalog_router
 from wanwan.modules.catalog.browser_api import router as browser_catalog_router
 from wanwan.modules.catalog.media import RedisMediaTickets
 from wanwan.modules.catalog.setup import (
+    curated_playlist_ids,
     open_catalog,
+    open_curated_playlists,
     open_meting_catalog,
+    open_playlist_details,
     public_meting_settings,
 )
 from wanwan.modules.library.api import FavoritesEndpoint
@@ -99,6 +102,7 @@ def create_app(
         raise ValueError("Room lobby requires the room service")
     realtime: RealtimeRooms | None = None
     browser_catalog_enabled = os.environ.get("WANWAN_BROWSER_CATALOG_ENABLED") == "1"
+    playlist_ids = curated_playlist_ids() if browser_catalog_enabled else ()
     meting_settings = (
         public_meting_settings() if catalog_token or browser_catalog_enabled else None
     )
@@ -240,6 +244,16 @@ def create_app(
                     raise RuntimeError(
                         "The browser catalog requires device sessions and Redis"
                     )
+                details = await resources.enter_async_context(open_playlist_details())
+                application.state.netease_playlist_details = details
+                application.state.curated_playlist_ids = frozenset(playlist_ids)
+                application.state.curated_playlist_snapshots = (
+                    await resources.enter_async_context(
+                        open_curated_playlists(playlist_ids, details)
+                    )
+                    if playlist_ids
+                    else None
+                )
                 application.state.browser_audio_client = (
                     audio_client
                     if audio_client is not None

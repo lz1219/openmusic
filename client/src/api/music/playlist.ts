@@ -220,13 +220,20 @@ export async function searchQishuiPlaylists(
   return { playlists: all.slice(start, start + limit), total: all.length, page, limit };
 }
 
-export async function fetchNeteasePlaylistMetas(ids: string[]): Promise<PlaylistSearchItem[]> {
+export async function fetchNeteasePlaylistMetas(
+  ids: string[],
+  onSnapshot?: (updatedAt: string, fresh: boolean) => void,
+): Promise<PlaylistSearchItem[]> {
   if (ids.length === 0) return [];
   const params = new URLSearchParams({ ids: ids.join(',') });
   const res = await fetchWithTimeout(`/api/music/netease/playlists/meta?${params.toString()}`, {}, 15000);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(typeof data.error === 'string' ? data.error : '获取歌单信息失败');
+  }
+  const updatedAt = res.headers.get('X-Wanwan-Playlists-Updated-At');
+  if (updatedAt && Number.isFinite(Date.parse(updatedAt))) {
+    onSnapshot?.(updatedAt, res.headers.get('X-Wanwan-Playlists-Fresh') === '1');
   }
   const playlists = Array.isArray(data.playlists) ? data.playlists : [];
   return playlists.map((item: Record<string, unknown>) => ({

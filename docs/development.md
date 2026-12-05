@@ -60,6 +60,8 @@ V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.impor
 
 Flyway 升级至 V5 后，将已授权演练的账号 ID 经标准输入传给 `uv run --locked python -m wanwan.modules.memberships.import_legacy`。配置使用 `WANWAN_LEGACY_REDIS_URL`、`WANWAN_DATABASE_URL`、逗号分隔的 `WANWAN_LEGACY_MEMBERSHIP_KEYS`、新 `WANWAN_MEMBERSHIP_KEY` 与其 `WANWAN_MEMBERSHIP_KEY_ID`。密钥可用 32 字节的十六进制或 Base64 表示，使用受限环境注入。命令仅打印数量和概括错误。启用设备会话并设置 `WANWAN_MEMBERSHIP_READER_ENABLED=1` 后可走签名列表核对。 [会员迁移设计](design/Req-20261206-后端重构/memberships.md)
 
+V6 的隔离写入演练同时启用设备会话与 `WANWAN_MEMBERSHIP_WRITER_ENABLED=1`，配置独立的 `WANWAN_MEMBERSHIP_METING_BASE_URL`、`WANWAN_MEMBERSHIP_METING_TOKEN` 和同一候选凭证密钥。`WANWAN_MEMBERSHIP_SHARING_ENABLED=1` 额外允许建立共享。撤销和删除仍可使用已配置的管理上游。开放操作记录可从 `wanwan.music_membership_operation` 核对。独立确认 Meting 事实后，用 `uv run --locked python -m wanwan.modules.memberships.reconcile <操作 UUID> <succeeded|rejected>` 处理超时或待核对的操作。确认共享成功时附 `--remote-reference` 指定 Meting 池引用。此命令仅记录经核对的结果。
+
 ### 隔离发码入口
 
 隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。

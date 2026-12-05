@@ -27,8 +27,15 @@ class MembershipRepository:
             connection.cursor(row_factory=dict_row) as cursor,
         ):
             cursor.execute(
-                f"""SELECT {_PUBLIC_COLUMNS} FROM wanwan.music_membership
-                WHERE account_id = %s AND state <> 'deleted'""",
+                """SELECT m.platform, m.state, m.cookie_id, m.nickname, m.provider_name, m.avatar_url,
+                m.provider_user_id, m.has_vip, m.has_svip, m.can_search_songs, m.can_search_playlists,
+                m.is_valid, m.updated_at_ms, CASE WHEN op.status IS NULL THEN m.state
+                  WHEN op.status = 'unconfirmed' OR op.started_at < clock_timestamp() - interval '90 seconds'
+                  THEN 'reconciliation_required' ELSE 'processing' END AS public_state
+                FROM wanwan.music_membership m LEFT JOIN wanwan.music_membership_operation op
+                ON op.account_id = m.account_id AND op.platform = m.platform
+                  AND op.status IN ('running', 'unconfirmed')
+                WHERE m.account_id = %s AND m.state <> 'deleted'""",
                 (account_id,),
             )
             for row in cursor:
@@ -37,7 +44,7 @@ class MembershipRepository:
                     "cookieId": row["cookie_id"],
                     "platform": platform,
                     "shared": row["state"] in {"legacy_unverified", "shared"},
-                    "shareState": row["state"],
+                    "shareState": row["public_state"],
                     "hasVip": row["has_vip"],
                     "hasSvip": row["has_svip"],
                     "canSearchSongs": row["can_search_songs"],

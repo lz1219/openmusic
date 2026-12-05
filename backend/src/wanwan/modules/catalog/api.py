@@ -13,6 +13,7 @@ from wanwan.modules.catalog.lyrics import (
     normalize_plain_lyrics,
     normalize_structured_lyrics,
 )
+from wanwan.modules.catalog.playback import normalize_netease_playback
 from wanwan.modules.catalog.snapshot import ToplistSnapshotService, ToplistUnavailable
 
 router = APIRouter()
@@ -20,6 +21,8 @@ meting_router = APIRouter()
 
 _ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9_-]{16,64}")
 _LYRIC_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
+_NETEASE_TRACK_ID = re.compile(r"[0-9]{1,32}")
+_QUALITY = re.compile(r"[A-Za-z0-9_-]{1,32}")
 _PAGING_MINIMUM = {"page": 1, "offset": 0, "limit": 1}
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -85,6 +88,37 @@ async def netease_lyrics(request: Request) -> Response:
         media_type="text/plain",
         headers=_NO_STORE,
     )
+
+
+@meting_router.get("/internal/catalog/netease-playback")
+async def netease_playback(request: Request) -> Response:
+    if rejection := _meting_rejection(request):
+        return rejection
+    params = dict(request.query_params)
+    account = request.headers.get("X-Wanwan-Account", "")
+    if (
+        len(params) != len(request.query_params.multi_items())
+        or set(params) - {"id", "quality"}
+        or not _NETEASE_TRACK_ID.fullmatch(params.get("id", ""))
+        or ("quality" in params and not _QUALITY.fullmatch(params["quality"]))
+        or (account and not _ACCOUNT_ID.fullmatch(account))
+    ):
+        return JSONResponse(
+            {"error": "播放参数无效"}, status_code=400, headers=_NO_STORE
+        )
+    service: PublicMetingCatalog = request.app.state.meting_catalog
+    try:
+        body, upstream_host = await service.playback(params, account)
+    except MetingCatalogUnavailable:
+        return JSONResponse(
+            {"error": "音源播放暂不可用"}, status_code=502, headers=_NO_STORE
+        )
+    playback = normalize_netease_playback(body, upstream_host)
+    if playback is None:
+        return JSONResponse(
+            {"error": "无法确认媒体地址"}, status_code=502, headers=_NO_STORE
+        )
+    return JSONResponse(playback, headers=_NO_STORE)
 
 
 def _meting_rejection(request: Request) -> JSONResponse | None:

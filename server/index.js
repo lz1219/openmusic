@@ -1435,6 +1435,7 @@ async function proxyMetingResponse(metingQuery, res, thumbPx = 0, metingType = '
   const text = await response.text();
 
   if (metingType === 'url') {
+    if (response.normalizedPublicPlayback) return res.type('json').send(text);
     const body = await localizeQishuiPayload(await finalizeMetingTextResponse(text, metingType), metingQuery, req);
     if (!body.url) return res.status(403).json({ error: 'no url' });
     if (String(metingQuery.server || '').toLowerCase() === 'kugou') {

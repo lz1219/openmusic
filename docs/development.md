@@ -56,6 +56,8 @@ V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.impor
 
 网易公共歌词复用同一 Python Meting 配置，通过 Node 的 `WANWAN_METING_LYRICS_CANDIDATE=1` 独立启用。普通文本和 `format=json` 走对应的响应格式。歌词开关可单独撤销，房间会员的歌词请求仍走原有私有接口。
 
+网易公共播放取链复用同一配置，通过 Node 的 `WANWAN_METING_PLAYBACK_CANDIDATE=1` 独立启用。隔离联调时用相同歌曲 ID 连续比对授权前后的最终音质、时长和试听标记。候选打开时网易公共取链不读取旧服务端地址缓存。关闭开关可单独回切此能力。
+
 ### 旧会员凭证演练
 
 Flyway 升级至 V5 后，将已授权演练的账号 ID 经标准输入传给 `uv run --locked python -m wanwan.modules.memberships.import_legacy`。配置使用 `WANWAN_LEGACY_REDIS_URL`、`WANWAN_DATABASE_URL`、逗号分隔的 `WANWAN_LEGACY_MEMBERSHIP_KEYS`、新 `WANWAN_MEMBERSHIP_KEY` 与其 `WANWAN_MEMBERSHIP_KEY_ID`。密钥可用 32 字节的十六进制或 Base64 表示，使用受限环境注入。命令仅打印数量和概括错误。启用设备会话并设置 `WANWAN_MEMBERSHIP_READER_ENABLED=1` 后可走签名列表核对。 [会员迁移设计](design/Req-20261206-后端重构/memberships.md)

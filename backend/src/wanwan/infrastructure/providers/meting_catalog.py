@@ -46,6 +46,14 @@ class PublicMetingCatalog:
         body = await self._read("lrc", parameters, account_id)
         return body.decode("utf-8", errors="replace")
 
+    async def playback(
+        self, parameters: dict[str, str], account_id: str = ""
+    ) -> tuple[str, str]:
+        body = await self._read("url", parameters, account_id)
+        return body.decode("utf-8", errors="replace"), httpx2.URL(
+            self._settings.base_url
+        ).host
+
     async def _read(
         self, operation: str, parameters: dict[str, str], account_id: str
     ) -> bytes:
@@ -63,6 +71,14 @@ class PublicMetingCatalog:
                     request, stream=True, follow_redirects=False
                 )
                 try:
+                    if operation == "url" and response.status_code in {
+                        301,
+                        302,
+                        303,
+                        307,
+                        308,
+                    }:
+                        return response.headers.get("location", "").encode()
                     response.raise_for_status()
                     body = bytearray()
                     async for chunk in response.aiter_bytes(chunk_size=65536):

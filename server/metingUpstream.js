@@ -430,6 +430,7 @@ function createCachedMetingResponse(snapshot) {
     ok: snapshot.status >= 200 && snapshot.status < 300,
     status: snapshot.status,
     normalizedPublicLyrics: snapshot.normalizedPublicLyrics === true,
+    normalizedPublicPlayback: snapshot.normalizedPublicPlayback === true,
     headers: { get: (name) => headers[String(name).toLowerCase()] || null },
     text: async () => snapshot.body,
     json: async () => JSON.parse(snapshot.body),
@@ -445,6 +446,7 @@ async function snapshotMetingResponse(response, type = '') {
     contentType: response.headers?.get?.('content-type') || '',
     location: response.headers?.get?.('location') || '',
     normalizedPublicLyrics: response.normalizedPublicLyrics === true,
+    normalizedPublicPlayback: response.normalizedPublicPlayback === true,
   };
   snapshot.cacheable = isCacheableMetingSnapshot(snapshot, type);
   return snapshot;
@@ -514,28 +516,33 @@ async function requestUpstream(upstream, query, options, timeoutMs) {
   throw lastError || new Error('音源请求失败');
 }
 
-const SEARCH_CANDIDATE_KEYS = new Set(['server', 'type', 'id', 'page', 'offset', 'limit']);
-const LYRICS_CANDIDATE_KEYS = new Set(['server', 'type', 'id', 'format']);
+const CATALOG_CANDIDATES = {
+  search: { flag: 'SEARCH', route: 'netease-search', keys: new Set(['id', 'page', 'offset', 'limit']) },
+  lrc: { flag: 'LYRICS', route: 'netease-lyrics', keys: new Set(['id', 'format']) },
+  url: { flag: 'PLAYBACK', route: 'netease-playback', keys: new Set(['id', 'quality']) },
+};
 
 async function requestCatalogCandidate(upstream, query, options, timeoutMs) {
   const origin = process.env.WANWAN_CATALOG_ORIGIN?.trim();
   const token = process.env.WANWAN_INTERNAL_CATALOG_TOKEN?.trim();
+  const candidate = CATALOG_CANDIDATES[query.type];
   const isLyrics = query.type === 'lrc';
-  const flag = isLyrics ? 'WANWAN_METING_LYRICS_CANDIDATE' : 'WANWAN_METING_SEARCH_CANDIDATE';
-  const keys = isLyrics ? LYRICS_CANDIDATE_KEYS : SEARCH_CANDIDATE_KEYS;
-  const metric = isLyrics ? 'wanwan_meting_lyrics_total' : 'wanwan_meting_search_total';
-  if (process.env[flag] !== '1' || !origin
+  const isPlayback = query.type === 'url';
+  if (!Object.hasOwn(CATALOG_CANDIDATES, query.type)
+      || process.env[`WANWAN_METING_${candidate.flag}_CANDIDATE`] !== '1' || !origin
       || !token || !/^[\x21-\x7e]{32,}$/.test(token)
-      || query.server !== 'netease' || !['search', 'lrc'].includes(query.type)
+      || query.server !== 'netease'
       || (options.method && options.method.toUpperCase() !== 'GET') || options.body || options.headers
-      || Object.entries(query).some(([key, value]) => !keys.has(key) || typeof value !== 'string')
+      || Object.entries(query).some(([key, value]) =>
+        typeof value !== 'string' || (key !== 'server' && key !== 'type' && !candidate.keys.has(key)))
       || getRuntimeConfig().musicApis?.some(api => api.enabled && api.platforms.includes('netease') && api.operations.includes(query.type))) {
     return null;
   }
+  const metric = `wanwan_meting_${candidate.flag.toLowerCase()}_total`;
   try {
     const base = new URL(origin);
     if (!['https:', 'http:'].includes(base.protocol) || base.href !== `${base.origin}/`) return null;
-    const url = new URL(isLyrics ? '/internal/catalog/netease-lyrics' : '/internal/catalog/netease-search', base);
+    const url = new URL(`/internal/catalog/${candidate.route}`, base);
     for (const [key, value] of Object.entries(query)) {
       if (key !== 'server' && key !== 'type') url.searchParams.set(key, value);
     }
@@ -556,11 +563,14 @@ async function requestCatalogCandidate(upstream, query, options, timeoutMs) {
       return null;
     }
     const body = await response.text();
-    if (!isLyrics && !Array.isArray(JSON.parse(body))) return null;
     const contentType = response.headers.get('content-type') || '';
-    if (isLyrics && !contentType.startsWith(query.format === 'json' ? 'application/json' : 'text/plain')) return null;
+    if (!contentType.startsWith(isLyrics && query.format !== 'json' ? 'text/plain' : 'application/json')) return null;
+    if (!isLyrics) {
+      const payload = JSON.parse(body);
+      if (isPlayback ? typeof payload?.url !== 'string' || !payload.url : !Array.isArray(payload)) return null;
+    }
     incrementMetric(metric, { result: 'candidate' });
-    return createCachedMetingResponse({ body, status: 200, contentType, normalizedPublicLyrics: isLyrics });
+    return createCachedMetingResponse({ body, status: 200, contentType, normalizedPublicLyrics: isLyrics, normalizedPublicPlayback: isPlayback });
   } catch {
     incrementMetric(metric, { result: 'fallback' });
     return null;
@@ -780,8 +790,11 @@ export async function fetchMetingApi(query, options = {}, timeoutMs = 10000) {
   const ttlMs = resolveMetingCacheTtlMs(query, type);
   const rawOptions = options && typeof options === 'object' ? options : {};
   const { bypassCache = false, ...fetchOptions } = rawOptions;
+  const freshPublicPlayback = type === 'url' && query.server === 'netease'
+    && process.env.WANWAN_METING_PLAYBACK_CANDIDATE === '1'
+    && !roomNeedsScopedProxy(getMetingRequestContext().roomId, query.server, type);
   let snapshot;
-  if (type === 'fm') {
+  if (type === 'fm' || freshPublicPlayback) {
     snapshot = await snapshotMetingResponse(await fetchMetingApiUncached(query, fetchOptions, timeoutMs), type);
   } else {
     const key = buildMetingCacheKey(query, fetchOptions);

@@ -86,7 +86,9 @@ def required(name: str) -> str:
 @contextmanager
 def create_account_endpoints(
     settings: EmailCodeSettings, pool: ConnectionPool
-) -> Iterator[tuple[EmailCodeEndpoint, AccountSessionEndpoint | None]]:
+) -> Iterator[
+    tuple[EmailCodeEndpoint, AccountSessionEndpoint | None, RedisEmailCodeLimiter]
+]:
     with (
         Redis.from_url(
             settings.redis_url,
@@ -128,4 +130,4 @@ def create_account_endpoints(
                 limiter.reserve_account,
                 challenge.verify,
             )
-        yield code, sessions
+        yield code, sessions, limiter

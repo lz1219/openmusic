@@ -44,14 +44,16 @@ def encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).decode().rstrip("=")
 
 
-def sign(key, path: str, body: bytes, sid: str = "login") -> dict[str, str]:
+def sign(
+    key, path: str, body: bytes, sid: str = "login", method: str = "POST"
+) -> dict[str, str]:
     jwk = key.public_key().public_numbers()
     proof = {"v": 1, "sid": sid, "ts": epoch_ms(), "nonce": token_urlsafe(24)}
     message = "\n".join(
         (
             "openmusic-device-v1",
             sid,
-            "POST",
+            method,
             path,
             encode(sha256(body).digest()),
             str(proof["ts"]),

@@ -141,6 +141,15 @@ class AccountSessionEndpoint:
         pair = self.sessions.rotate(session, token, proof)
         return _signed_in(pair, profile, self.sessions.now())
 
+    def require_signed_account(self, request: Request, body: bytes) -> str:
+        token = request.cookies.get(ACCESS_COOKIE, "")
+        session = self.sessions.inspect(token)
+        if session is None:
+            raise AccountSessionError("ACCOUNT_AUTH_REQUIRED")
+        proof = self._proof(request, body, session.id, session.key)
+        self.sessions.authorize(session, token, proof)
+        return self._require_profile(session.account_id).account.id
+
     def logout(self, request: Request) -> JSONResponse:
         self._revoke_cookies(request)
         response = _response({"ok": True})

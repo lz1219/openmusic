@@ -22,6 +22,9 @@ from wanwan.modules.accounts.email_code_setup import (
 )
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint
 from wanwan.modules.accounts.session_api import router as account_session_router
+from wanwan.modules.library.api import FavoritesEndpoint
+from wanwan.modules.library.api import router as favorites_router
+from wanwan.modules.library.repository import PostgresFavorites
 from wanwan.modules.station.api import router as station_router
 from wanwan.modules.station.models import load_snapshot
 from wanwan.modules.station.repository import StationUnavailable, read_selection
@@ -39,6 +42,7 @@ def create_app(
     database_url: str | None = None,
     email_code_endpoint: EmailCodeEndpoint | None = None,
     account_session_endpoint: AccountSessionEndpoint | None = None,
+    favorites_endpoint: FavoritesEndpoint | None = None,
 ) -> FastAPI:
     email_code_settings = (
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
@@ -65,10 +69,14 @@ def create_app(
                     with create_account_endpoints(email_code_settings, pool) as (
                         code,
                         sessions,
+                        limiter,
                     ):
                         application.state.email_code_endpoint = code
                         if sessions is not None:
                             application.state.account_session_endpoint = sessions
+                            application.state.favorites_endpoint = FavoritesEndpoint(
+                                PostgresFavorites(pool), limiter.reserve_library
+                            )
                         yield
                 else:
                     yield
@@ -102,11 +110,18 @@ def create_app(
         application.include_router(email_code_router)
     if account_session_endpoint is not None:
         application.state.account_session_endpoint = account_session_endpoint
-    if account_session_endpoint is not None or (
+    configured_sessions = (
         email_code_settings is not None
         and email_code_settings.session_site_key is not None
-    ):
+    )
+    if account_session_endpoint is not None or configured_sessions:
         application.include_router(account_session_router)
+    if favorites_endpoint is not None:
+        if account_session_endpoint is None:
+            raise ValueError("Favorites require account sessions")
+        application.state.favorites_endpoint = favorites_endpoint
+    if favorites_endpoint is not None or configured_sessions:
+        application.include_router(favorites_router)
 
     @application.exception_handler(StationUnavailable)
     async def station_unavailable(

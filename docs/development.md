@@ -44,6 +44,8 @@
 
 用 `uv run --locked python -m wanwan.modules.station.import_selection <快照路径>` 初始化公开选曲。覆盖不同内容时，按[导入契约](design/Req-20261206-后端重构/replacement.md#v1-导入与读写契约)提供 `--expected-revision`。数据库模式启动时检查已导入数据。公开读采用最多 5 秒进程缓存和 25 秒 HTTP 缓存，取连接和查询都有超时。
 
+V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.import_legacy <快照路径>` 导入一个已映射账号的收藏与分类。命令校验账号和房间身份，输出新增分类和收藏的数量，可重跑。快照格式、合并规则及对账要求见 [收藏迁移设计](design/Req-20261206-后端重构/accounts-library.md#收藏分类与缓存边界)。
+
 ### 隔离发码入口
 
 隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。

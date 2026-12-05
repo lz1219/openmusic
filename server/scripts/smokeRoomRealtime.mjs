@@ -153,13 +153,19 @@ function sameQueue(left, right) {
   return JSON.stringify(queueIds(left)) === JSON.stringify(queueIds(right));
 }
 
-function samePlayback(previous, next) {
-  check(next.version === previous.version && next.trackId === previous.trackId
-    && next.status === previous.status && next.playbackRate === previous.playbackRate,
-  '播放曲目、版本、状态或速率不一致');
+function playbackDifference(previous, next) {
+  if (next.version !== previous.version || next.trackId !== previous.trackId
+    || next.status !== previous.status || next.playbackRate !== previous.playbackRate) {
+    return '播放曲目、版本、状态或速率不一致';
+  }
   const elapsed = next.serverNowMs - previous.serverNowMs;
   const expected = previous.positionSec + (previous.status === 'playing' ? elapsed * previous.playbackRate / 1000 : 0);
-  check(Math.abs(next.positionSec - expected) <= 0.35, '播放位置与服务端时钟不一致');
+  return Math.abs(next.positionSec - expected) <= 0.35 ? null : '播放位置与服务端时钟不一致';
+}
+
+function samePlayback(previous, next) {
+  const difference = playbackDifference(previous, next);
+  check(!difference, difference);
 }
 
 export async function runRoomRealtimeSmoke({ origin, transport, fixture, createSocket }) {
@@ -177,7 +183,7 @@ export async function runRoomRealtimeSmoke({ origin, transport, fixture, createS
   createSocket ??= localSocketFactory(fixture);
 
   const { roomId, password, positionSec, initialSong, songs } = fixture;
-  const marker = `openmusic-smoke-${randomUUID()}`;
+  const marker = `房间联调-${randomUUID()}`;
   const peers = [];
   const evidence = { transport, roomId, reconnects: [] };
 
@@ -267,7 +273,7 @@ export async function runRoomRealtimeSmoke({ origin, transport, fixture, createS
     for (const [event, payload, error] of operations) await ack(peer.socket, event, payload, error);
     await delay(QUIET_MS);
     const changed = observers.some((observer, index) => observer.packets.slice(marks[index]).some(({ event, data }) =>
-      (event === 'playback_state' && data?.roomId === roomId)
+      (event === 'playback_state' && data?.roomId === roomId && playbackDifference(before.playbackState, data))
       || ((event === 'room_update' || event === 'queue_snapshot') && Array.isArray(data?.queue)
         && (!sameQueue(data, before.room) || data.current?.queueId !== before.playbackState.trackId))
       || (event === 'chat_message' && blockedText && data?.text === blockedText)));

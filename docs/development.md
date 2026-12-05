@@ -46,6 +46,8 @@
 
 V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.import_legacy <快照路径>` 导入一个已映射账号的收藏与分类。命令校验账号和房间身份，输出新增分类和收藏的数量，可重跑。快照格式、合并规则及对账要求见 [收藏迁移设计](design/Req-20261206-后端重构/accounts-library.md#收藏分类与缓存边界)。
 
+演练旧账号导出时，设置从隔离旧 Redis 读取的 `WANWAN_LEGACY_REDIS_URL`，通过标准输入把一行已授权的账号 ID 传给 `uv run --locked python -m wanwan.modules.accounts.export_legacy <本机受限父目录下的新目录>`。确认 `manifest.json` 完整后，先用 `uv run --locked python -m wanwan.modules.accounts.import_legacy <目录>/account.jsonl` 导入账号，再按上一步导入可选的 `favorites.json`。Windows 用当前操作者专属的父目录 ACL，演练结束后按本地数据处置规则清理快照。详见 [隔离演练导出](design/Req-20261206-后端重构/accounts-library.md#隔离演练导出)。
+
 隔离联调公开榜单时，为候选服务设置至少 32 字符的随机 `WANWAN_INTERNAL_CATALOG_TOKEN`，在回环或私网请求 `GET /internal/catalog/netease-hot`，使用同一令牌作为 Bearer 凭证。未配置时路由和定时刷新均关闭。响应使用 `Cache-Control: no-store`。生产入口的授权与切流约定见 [公开榜单刷新设计](design/Req-20261206-后端重构/catalog.md)。
 
 使用旧 Node 入口联调时，为 Node 设置 `WANWAN_CATALOG_ORIGIN` 和同一个 `WANWAN_INTERNAL_CATALOG_TOKEN`。候选地址填写回环或私网 HTTP(S) origin，例如 `http://127.0.0.1:8080`。取消 `WANWAN_CATALOG_ORIGIN` 后重启 Node 可恢复旧榜单取数。

@@ -16,8 +16,7 @@ ENV NPM_CONFIG_FETCH_RETRIES=6 \
     NPM_CONFIG_FETCH_TIMEOUT=300000 \
     NPM_CONFIG_AUDIT=false \
     NPM_CONFIG_FUND=false
-# vite.config.ts 构建期会读取 server/seoFiles.js、scripts/app-version.mjs、release-notes.json
-COPY server ./server
+# Vite 从静态目录读取共享站点元信息，从 scripts 和 release-notes.json 生成版本信息。
 COPY scripts ./scripts
 COPY vendor/folia ./vendor/folia
 COPY docs/FOLIA_IMMERSIVE.md ./docs/FOLIA_IMMERSIVE.md

@@ -128,7 +128,7 @@ async def login(request: Request) -> JSONResponse:
             token,
             max_age=ADMIN_SESSION_SECONDS,
             path="/api/admin",
-            secure=True,
+            secure=endpoint.sessions.settings.origin.startswith("https://"),
             httponly=True,
             samesite="strict",
         )
@@ -161,7 +161,11 @@ async def logout(request: Request) -> JSONResponse:
         return _error("后台会话暂不可用", 503)
     response = _response({"ok": True})
     response.delete_cookie(
-        COOKIE, path="/api/admin", secure=True, httponly=True, samesite="strict"
+        COOKIE,
+        path="/api/admin",
+        secure=endpoint.sessions.settings.origin.startswith("https://"),
+        httponly=True,
+        samesite="strict",
     )
     return response
 

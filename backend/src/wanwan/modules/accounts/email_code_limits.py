@@ -60,6 +60,10 @@ class RedisEmailCodeLimiter:
             ),
         )
 
+    def reserve_oauth(self, operation: str, source: str) -> int:
+        maximum = 10 if operation == "oauth-start" else 20
+        return self._reserve(operation, (("source", source, maximum, 60),))
+
     def reserve_account(self, operation: str, source: str, email: str = "") -> int:
         if operation == "refresh":
             return self._reserve("refresh", (("source", source, 30, 60),))

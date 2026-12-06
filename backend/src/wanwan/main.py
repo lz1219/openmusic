@@ -22,6 +22,7 @@ from wanwan.modules.accounts.email_code_setup import (
     EmailCodeSettings,
     create_account_endpoints,
 )
+from wanwan.modules.accounts.github_oauth import router as github_oauth_router
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint, bootstrap_router
 from wanwan.modules.accounts.session_api import router as account_session_router
 from wanwan.modules.admin.api import AdminEndpoint
@@ -168,6 +169,7 @@ def create_app(
                         sessions,
                         limiter,
                         redis,
+                        github_oauth,
                     ):
                         application.state.email_code_endpoint = code
                         if sessions is not None:
@@ -227,6 +229,8 @@ def create_app(
                                 application.state.membership_repository = (
                                     MembershipRepository(pool)
                                 )
+                            if github_oauth is not None:
+                                application.state.github_oauth_endpoint = github_oauth
                         if membership_writer is None:
                             yield
                         else:
@@ -379,6 +383,8 @@ def create_app(
     if account_session_endpoint is not None or configured_sessions:
         application.include_router(account_session_router)
         application.include_router(bootstrap_router)
+        if email_code_settings is not None and email_code_settings.github is not None:
+            application.include_router(github_oauth_router)
     if favorites_endpoint is not None:
         if account_session_endpoint is None:
             raise ValueError("Favorites require account sessions")

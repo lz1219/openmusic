@@ -78,6 +78,8 @@ V6 的隔离写入演练同时启用设备会话与 `WANWAN_MEMBERSHIP_WRITER_EN
 
 在同一候选启用邮箱注册、登录、找回密码和设备会话时，先应用 Flyway V14，再配置 `WANWAN_DEVICE_SESSIONS_ENABLED=1` 与 `WANWAN_TURNSTILE_SITE_KEY`。将发码和重置路径与原有登录路径一同转发至 Python。旧 Node Cookie 与 Python Cookie 各用独立名称，发布前通过同一域名的隔离 HTTPS 配置验证密码重置和设备重新登录。
 
+启用 GitHub 登录或账户绑定时，同时配置 `WANWAN_GITHUB_CLIENT_ID`、`WANWAN_GITHUB_CLIENT_SECRET`，OAuth App 的 Authorization callback URL 必须精确设为 `https://<站点域名>/api/auth/github/callback`。默认只请求 `read:user`，需要其他公开字段时用 `WANWAN_GITHUB_SCOPE` 覆盖。GitHub OAuth 依赖设备会话，必须先满足上一段的 HTTPS、Flyway V14 和 Turnstile 配置。只填写客户端 ID 或密钥会使候选启动失败，两项都留空时前端显示 GitHub 入口关闭。
+
 ### 隔离管理员与站长选曲
 
 应用 Flyway V13 并确认已导入首页选曲后，设置 `WANWAN_ADMIN_ENABLED=1`、`WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN` 和 `WANWAN_ADMIN_USERNAME`。在受限终端运行 `uv run --locked python -m wanwan.modules.admin.credentials`，把输出放入受限环境的 `WANWAN_ADMIN_PASSWORD_SCRYPT`。反向代理应向候选传递可信来源 IP，登录限流使用应用识别的客户端地址。

@@ -134,6 +134,34 @@ Python 会话使用独立 Redis 命名空间，签发、续期和撤销均以同
 
 验收用隔离 PostgreSQL 导入仅有 GitHub 身份的旧账号，签发合成设备会话后调用本人资料、刷新及房间身份接口。核对空邮箱序列化、原账号与房间 ID、第三方主体 ID 保密，以及没有任何身份的账号和删除墓碑均拒绝会话。另核对现有邮箱账号仍返回唯一的邮箱身份，旧快照重跑不改写 V14 会话版本，旧快照资料冲突仍被拒绝。真实 OAuth 授权、回调与绑定须在独立批次完成。
 
+### GitHub OAuth 登录与绑定
+
+账号登录和身份绑定都从现有前端契约 `GET /api/auth/github/start` 开始。登录使用一次设备登录公钥，绑定要求当前设备会话。服务端校验设备签名，签发十分钟有效的一次性 state，并将 state 摘要、PKCE verifier 与 HttpOnly Cookie 令牌绑定后存入 Redis。GitHub 只接收授权地址 `https://github.com/login/oauth/authorize`，回调固定为站点同源 `/api/auth/github/callback`，默认只请求 `read:user`。
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant W as Wanwan
+    participant R as Redis
+    participant P as PostgreSQL
+    participant G as GitHub
+    B->>W: start + device proof
+    W->>R: one-time state + PKCE verifier
+    W-->>B: authorize URL + HttpOnly state cookie
+    B->>G: authorize with S256 challenge
+    G-->>B: code + signed state
+    B->>W: callback
+    W->>R: consume state and verifier
+    W->>G: token exchange with code_verifier
+    W->>G: GET fixed /user endpoint
+    W->>P: create account or atomically bind identity
+    W-->>B: session cookies + account_auth redirect
+```
+
+回调成功时，新登录只按全局唯一的 `(github, subject)` 找原账号，不存在则创建无邮箱账号和稳定房间身份。绑定只允许写入当前登录账号，同一账号同提供方已有其他主体或该主体属于其他账号时返回冲突。公开资料不返回 GitHub 主体 ID，访问令牌不落库、不写日志。绑定时 state 同时绑定原会话 ID、设备公钥和 `session_generation`。回调在账号行锁内再次核对 generation，密码重置或旧会话撤销后不能借未完成的 OAuth 流程重新取得访问权。同步 PostgreSQL 和 Redis 操作在线程池执行，避免单个 Uvicorn worker 被存储延迟阻塞。配置来自 `WANWAN_GITHUB_CLIENT_ID`、`WANWAN_GITHUB_CLIENT_SECRET`，可选 `WANWAN_GITHUB_SCOPE`。只配置其中一项时启动失败，两项都未配置时前端保持 GitHub 入口关闭。
+
+验收覆盖登录建号与重复登录、绑定现有邮箱账号、跨账号冲突、同账号更换第三方主体冲突、错误 state、过期和重放、无效 code、上游非 JSON 或超时。验收还核对 PKCE S256、固定 GitHub 主机、响应大小限制、会话 Cookie 与房间身份。真实 GitHub 授权需在取得 OAuth App 凭据后通过隔离 HTTPS 站点完成，模拟上游不替代线上回调登记。
+
 原始请求目标在 ASGI 中使用未经解码的路径及原查询字符串。登录 nonce 绑定签名中的公钥，使用短期 Redis 键；已签发会话的 nonce 在同槽有界集合内随凭证验证原子消费。不同会话使用独立键，注销同时清理该会话的状态。所有认证响应使用 `no-store`。
 
 ## 收藏、分类与缓存边界

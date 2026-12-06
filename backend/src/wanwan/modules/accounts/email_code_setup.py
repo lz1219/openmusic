@@ -15,6 +15,11 @@ from wanwan.modules.accounts.email_code_api import EmailCodeEndpoint
 from wanwan.modules.accounts.email_code_limits import RedisEmailCodeLimiter
 from wanwan.modules.accounts.email_repository import PostgresEmailAccounts
 from wanwan.modules.accounts.email_verification import EmailVerificationService
+from wanwan.modules.accounts.github_oauth import (
+    GitHubOAuthEndpoint,
+    GitHubOAuthSettings,
+    PostgresGitHubAccounts,
+)
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint
 from wanwan.modules.accounts.sessions import RedisAccountSessions
 from wanwan.modules.accounts.verification_repository import RedisVerificationStore
@@ -28,6 +33,7 @@ class EmailCodeSettings:
     turnstile_secret: str = field(repr=False)
     smtp: SmtpSettings
     session_site_key: str | None = None
+    github: GitHubOAuthSettings | None = None
 
     @classmethod
     def from_environment(cls) -> "EmailCodeSettings | None":
@@ -48,7 +54,29 @@ class EmailCodeSettings:
             raise ValueError(
                 "WANWAN_AUTH_ORIGIN must be an exact HTTPS origin or loopback HTTP origin"
             )
+        github_client_id = os.environ.get("WANWAN_GITHUB_CLIENT_ID", "").strip()
+        github_client_secret = os.environ.get("WANWAN_GITHUB_CLIENT_SECRET", "").strip()
+        if bool(github_client_id) != bool(github_client_secret):
+            raise ValueError("GitHub OAuth requires both client ID and client secret")
+        github = (
+            GitHubOAuthSettings(
+                origin,
+                github_client_id,
+                github_client_secret,
+                f"{origin}/api/auth/github/callback",
+                os.environ.get("WANWAN_GITHUB_SCOPE", "read:user").strip(),
+            )
+            if github_client_id
+            else None
+        )
         smtp_mode = os.environ.get("WANWAN_SMTP_MODE", "ssl")
+        session_site_key = (
+            required("WANWAN_TURNSTILE_SITE_KEY")
+            if os.environ.get("WANWAN_DEVICE_SESSIONS_ENABLED") == "1"
+            else None
+        )
+        if github is not None and session_site_key is None:
+            raise ValueError("GitHub OAuth requires device sessions")
         if smtp_mode not in {"ssl", "starttls"}:
             raise ValueError("WANWAN_SMTP_MODE must be ssl or starttls")
         return cls(
@@ -56,11 +84,8 @@ class EmailCodeSettings:
             redis_url=required("WANWAN_AUTH_REDIS_URL"),
             verification_secret=required("WANWAN_EMAIL_VERIFICATION_SECRET").encode(),
             turnstile_secret=required("WANWAN_TURNSTILE_SECRET"),
-            session_site_key=(
-                required("WANWAN_TURNSTILE_SITE_KEY")
-                if os.environ.get("WANWAN_DEVICE_SESSIONS_ENABLED") == "1"
-                else None
-            ),
+            session_site_key=session_site_key,
+            github=github,
             smtp=SmtpSettings(
                 host=required("WANWAN_SMTP_HOST"),
                 port=int(
@@ -88,7 +113,11 @@ def create_account_endpoints(
     settings: EmailCodeSettings, pool: ConnectionPool
 ) -> Iterator[
     tuple[
-        EmailCodeEndpoint, AccountSessionEndpoint | None, RedisEmailCodeLimiter, Redis
+        EmailCodeEndpoint,
+        AccountSessionEndpoint | None,
+        RedisEmailCodeLimiter,
+        Redis,
+        GitHubOAuthEndpoint | None,
     ]
 ]:
     with (
@@ -122,6 +151,7 @@ def create_account_endpoints(
             settings.origin, limiter.reserve, challenge.verify, accounts.request_code
         )
         sessions = None
+        github = None
         if settings.session_site_key is not None:
             repository.require_session_schema()
             sessions = AccountSessionEndpoint(
@@ -132,5 +162,16 @@ def create_account_endpoints(
                 repository.find_profile,
                 limiter.reserve_account,
                 challenge.verify,
+                settings.github is not None,
             )
-        yield code, sessions, limiter, redis
+            if settings.github is not None:
+                github = GitHubOAuthEndpoint(
+                    settings.github,
+                    settings.verification_secret,
+                    PostgresGitHubAccounts(pool),
+                    sessions.sessions,
+                    redis,
+                    http_client,
+                    limiter.reserve_oauth,
+                )
+        yield code, sessions, limiter, redis, github

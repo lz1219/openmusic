@@ -74,6 +74,7 @@ class AccountSessionEndpoint:
     find_profile: Callable[[str], SessionAccountProfile | None]
     limit: Callable[[str, str, str], int]
     verify_challenge: Callable[[str, str], None]
+    github_enabled: bool = False
 
     def login_or_register(
         self,
@@ -101,7 +102,11 @@ class AccountSessionEndpoint:
         self._revoke_cookies(request)
         pair = self.sessions.issue(account.id, proof.key, account.session_generation)
         return _signed_in(
-            pair, profile, self.sessions.now(), 201 if operation == "register" else 200
+            pair,
+            profile,
+            self.sessions.now(),
+            201 if operation == "register" else 200,
+            self.origin.startswith("https://"),
         )
 
     def bootstrap(self, request: Request) -> JSONResponse:
@@ -157,7 +162,12 @@ class AccountSessionEndpoint:
         if profile is None:
             raise AccountSessionError("ACCOUNT_REFRESH_INVALID")
         pair = self.sessions.rotate(session, token, proof)
-        return _signed_in(pair, profile, self.sessions.now())
+        return _signed_in(
+            pair,
+            profile,
+            self.sessions.now(),
+            secure=self.origin.startswith("https://"),
+        )
 
     def require_signed_account(self, request: Request, body: bytes) -> str:
         return self.require_signed_session(request, body).account_id
@@ -205,7 +215,12 @@ class AccountSessionEndpoint:
         self._revoke_cookies(request)
         response = _response({"ok": True})
         for name in (ACCESS_COOKIE, REFRESH_COOKIE):
-            response.delete_cookie(name, secure=True, httponly=True, samesite="lax")
+            response.delete_cookie(
+                name,
+                secure=self.origin.startswith("https://"),
+                httponly=True,
+                samesite="lax",
+            )
         return response
 
     def _revoke_cookies(self, request: Request) -> None:
@@ -256,7 +271,7 @@ def account_providers(request: Request) -> JSONResponse:
     return _response(
         {
             "turnstile": {"enabled": True, "siteKey": endpoint.turnstile_site_key},
-            "github": False,
+            "github": endpoint.github_enabled,
             "linuxdo": False,
             "wechat": False,
         }
@@ -394,6 +409,7 @@ def _signed_in(
     profile: SessionAccountProfile,
     now: int,
     status: int = 200,
+    secure: bool = True,
 ) -> JSONResponse:
     response = _response(
         {
@@ -407,7 +423,7 @@ def _signed_in(
         ACCESS_COOKIE,
         pair.access,
         max_age=max(0, (pair.session.access_until_ms - now + 999) // 1000),
-        secure=True,
+        secure=secure,
         httponly=True,
         samesite="lax",
     )
@@ -415,7 +431,7 @@ def _signed_in(
         REFRESH_COOKIE,
         pair.refresh,
         max_age=max(0, (pair.session.refresh_until_ms - now + 999) // 1000),
-        secure=True,
+        secure=secure,
         httponly=True,
         samesite="lax",
     )

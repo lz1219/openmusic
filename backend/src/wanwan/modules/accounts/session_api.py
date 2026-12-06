@@ -129,7 +129,7 @@ class AccountSessionEndpoint:
                 return _response(
                     {
                         "authenticated": True,
-                        "account": _profile(profile),
+                        "account": account_profile_payload(profile),
                         "session": _metadata(session, self.sessions.now()),
                     }
                 )
@@ -379,7 +379,7 @@ def _call(operation: Callable[..., JSONResponse], *args: object) -> JSONResponse
         return _error("ACCOUNT_RATE_LIMITED", 429, 1)
 
 
-def _profile(profile: SessionAccountProfile) -> dict:
+def account_profile_payload(profile: SessionAccountProfile) -> dict:
     account = profile.account
     return {
         "id": account.id,
@@ -414,7 +414,7 @@ def _signed_in(
     response = _response(
         {
             "ok": True,
-            "account": _profile(profile),
+            "account": account_profile_payload(profile),
             "session": _metadata(pair.session, now),
         },
         status,

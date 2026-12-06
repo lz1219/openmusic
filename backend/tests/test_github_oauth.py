@@ -81,6 +81,33 @@ class FakeAccounts:
         self.created += 1
         return profile
 
+    def unbind_external(
+        self,
+        account_id: str,
+        provider: str,
+        expected_generation: int,
+    ) -> SessionAccountProfile:
+        profile = self.profiles[account_id]
+        if profile.account.session_generation != expected_generation:
+            raise GitHubOAuthError("ACCOUNT_SESSION_INVALID", 401)
+        matching = [
+            item for item in profile.identities if item.get("provider") == provider
+        ]
+        if not matching:
+            raise GitHubOAuthError("IDENTITY_NOT_BOUND", 404)
+        external = [
+            item for item in profile.identities if item.get("provider") != "email"
+        ]
+        if not profile.has_password and len(external) <= 1:
+            raise GitHubOAuthError("LAST_LOGIN_METHOD", 409)
+        self.profiles[account_id] = replace(
+            profile,
+            identities=tuple(
+                item for item in profile.identities if item.get("provider") != provider
+            ),
+        )
+        return self.profiles[account_id]
+
     def bind_external(
         self,
         account_id: str,
@@ -348,3 +375,82 @@ def test_github_loopback_http_session_cookies_are_not_secure() -> None:
     cookies = redirect.headers.getlist("set-cookie")
     assert len(cookies) == 2
     assert all("Secure" not in cookie for cookie in cookies)
+
+
+def test_github_unbind_requires_signature_and_preserves_last_method() -> None:
+    accounts = FakeAccounts()
+    linked_profile = SessionAccountProfile(
+        EmailAccount(
+            "acct_linked123456789",
+            "fixture@example.test",
+            1,
+            "linked",
+            "roomLinked",
+            1,
+        ),
+        True,
+        (
+            {"provider": "email", "username": "", "avatarUrl": "", "linkedAt": 1},
+            {
+                "provider": "github",
+                "username": "fixture",
+                "avatarUrl": "",
+                "linkedAt": 2,
+            },
+        ),
+    )
+    accounts.profiles[linked_profile.account.id] = linked_profile
+    app, sessions, _calls = make_app(accounts)
+    key = ec.generate_private_key(ec.SECP256R1())
+    pair = sessions.issue(
+        linked_profile.account.id, DevicePublicKey(*public_key(key)), 0
+    )
+    path = "/api/auth/identities/github/unbind"
+    with TestClient(
+        app,
+        base_url=ORIGIN,
+        client=("192.0.2.14", 2040),
+        follow_redirects=False,
+    ) as browser:
+        browser.cookies.set(ACCESS_COOKIE, pair.access)
+        unsigned = browser.post(path)
+        assert unsigned.status_code == 403
+        signed = browser.post(
+            path,
+            headers=sign(key, path, b"", sid=pair.session.id, method="POST"),
+        )
+        assert signed.status_code == 200, signed.text
+        assert [
+            item["provider"] for item in signed.json()["account"]["identities"]
+        ] == ["email"]
+
+    oauth_only = SessionAccountProfile(
+        EmailAccount(
+            "acct_oauthonly1234567",
+            None,
+            None,
+            "oauth",
+            "roomOauth",
+            1,
+        ),
+        False,
+        ({"provider": "github", "username": "oauth", "avatarUrl": "", "linkedAt": 2},),
+    )
+    accounts.profiles[oauth_only.account.id] = oauth_only
+    pair = sessions.issue(oauth_only.account.id, DevicePublicKey(*public_key(key)), 0)
+    with TestClient(
+        app,
+        base_url=ORIGIN,
+        client=("192.0.2.14", 2040),
+        follow_redirects=False,
+    ) as browser:
+        browser.cookies.set(ACCESS_COOKIE, pair.access)
+        refused = browser.post(
+            path,
+            headers=sign(key, path, b"", sid=pair.session.id, method="POST"),
+        )
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "LAST_LOGIN_METHOD"
+        assert (
+            accounts.profiles[oauth_only.account.id].identities == oauth_only.identities
+        )

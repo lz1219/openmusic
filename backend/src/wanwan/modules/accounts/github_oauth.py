@@ -28,9 +28,14 @@ from wanwan.modules.accounts.device_proof import (
     verify_device_proof,
 )
 from wanwan.modules.accounts.email_auth import EmailAuthError, SessionAccountProfile
+from wanwan.modules.accounts.email_code_api import AuthRequestError, read_auth_request
 from wanwan.modules.accounts.email_repository import PostgresEmailAccounts
 from wanwan.modules.accounts.email_verification import VerificationUnavailable
-from wanwan.modules.accounts.session_api import ACCESS_COOKIE, REFRESH_COOKIE
+from wanwan.modules.accounts.session_api import (
+    ACCESS_COOKIE,
+    REFRESH_COOKIE,
+    account_profile_payload,
+)
 from wanwan.modules.accounts.sessions import (
     AccountSessionError,
     RedisAccountSessions,
@@ -48,6 +53,14 @@ _CALLBACK_ERRORS = {
     "ACCOUNT_SESSION_INVALID": "github_expired",
     "IDENTITY_ALREADY_BOUND": "github_conflict",
     "PROVIDER_ALREADY_BOUND": "github_conflict",
+}
+_ERROR_MESSAGES = {
+    "ACCOUNT_AUTH_REQUIRED": "请先登录账户",
+    "ACCOUNT_SESSION_INVALID": "账户会话已变化，请重新登录",
+    "ACCOUNT_RATE_LIMITED": "操作过于频繁，请稍后重试",
+    "IDENTITY_NOT_BOUND": "该 GitHub 身份尚未绑定",
+    "LAST_LOGIN_METHOD": "请至少保留一种可用的登录方式",
+    "AUTH_REQUEST_ORIGIN_DENIED": "请求来源无效",
 }
 
 router = APIRouter(prefix="/api/auth")
@@ -114,6 +127,12 @@ class GitHubAccountStore(Protocol):
         account_id: str,
         provider: str,
         identity: GitHubIdentity,
+        expected_generation: int,
+    ) -> SessionAccountProfile: ...
+    def unbind_external(
+        self,
+        account_id: str,
+        provider: str,
         expected_generation: int,
     ) -> SessionAccountProfile: ...
 
@@ -251,6 +270,67 @@ class PostgresGitHubAccounts:
             raise GitHubOAuthError("ACCOUNT_STORAGE_UNAVAILABLE", 503)
         return profile
 
+    def unbind_external(
+        self,
+        account_id: str,
+        provider: str,
+        expected_generation: int,
+    ) -> SessionAccountProfile:
+        try:
+            with self._pool.connection() as connection, connection.transaction():
+                account = connection.execute(
+                    """
+                    SELECT session_generation, password_hash IS NOT NULL
+                    FROM wanwan.account
+                    WHERE id = %s AND deleted_at_ms IS NULL
+                    FOR UPDATE
+                    """,
+                    (account_id,),
+                ).fetchone()
+                if account is None:
+                    raise GitHubOAuthError("ACCOUNT_NOT_FOUND", 404)
+                if account[0] != expected_generation:
+                    raise GitHubOAuthError("ACCOUNT_SESSION_INVALID", 401)
+                identity = connection.execute(
+                    """
+                    SELECT subject FROM wanwan.account_identity
+                    WHERE account_id = %s AND provider = %s
+                    """,
+                    (account_id, provider),
+                ).fetchone()
+                if identity is None:
+                    raise GitHubOAuthError("IDENTITY_NOT_BOUND", 404)
+                external_count = connection.execute(
+                    "SELECT count(*) FROM wanwan.account_identity WHERE account_id = %s",
+                    (account_id,),
+                ).fetchone()[0]
+                if not account[1] and external_count <= 1:
+                    raise GitHubOAuthError("LAST_LOGIN_METHOD", 409)
+                connection.execute(
+                    "DELETE FROM wanwan.account_identity WHERE account_id = %s AND provider = %s",
+                    (account_id, provider),
+                )
+                connection.execute(
+                    """
+                    UPDATE wanwan.account
+                    SET updated_at_ms = greatest(
+                        updated_at_ms,
+                        (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+                    )
+                    WHERE id = %s
+                    """,
+                    (account_id,),
+                )
+        except GitHubOAuthError:
+            raise
+        except (PostgresError, PoolTimeout, TooManyRequests):
+            raise GitHubOAuthError("ACCOUNT_STORAGE_UNAVAILABLE", 503) from None
+
+        profile = self.find_profile(account_id)
+        if profile is None:
+            raise GitHubOAuthError("ACCOUNT_STORAGE_UNAVAILABLE", 503)
+        return profile
+
 
 @dataclass(frozen=True)
 class OAuthState:
@@ -366,6 +446,20 @@ class GitHubOAuthEndpoint:
             path="/api/auth/github",
         )
         return response
+
+    def unbind(self, request: Request, body: bytes) -> SessionAccountProfile:
+        token = request.cookies.get(ACCESS_COOKIE, "")
+        session = self.sessions.inspect(token)
+        if session is None:
+            raise AccountSessionError("ACCOUNT_AUTH_REQUIRED")
+        profile = self.accounts.find_profile(session.account_id)
+        if profile is None or profile.account.session_generation != session.generation:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+        proof = self._proof(request, body, session.id, session.key)
+        self.sessions.authorize(session, token, proof)
+        return self.accounts.unbind_external(
+            session.account_id, "github", session.generation
+        )
 
     async def callback(self, request: Request, source: str) -> RedirectResponse:
         raw_state = request.query_params.get("state", "")
@@ -691,6 +785,28 @@ async def github_start(request: Request) -> JSONResponse:
         return _error("ACCOUNT_SESSION_UNAVAILABLE", 503)
 
 
+@router.post("/identities/github/unbind")
+async def github_unbind(request: Request) -> JSONResponse:
+    try:
+        endpoint = _endpoint(request)
+        body, _source = await read_auth_request(
+            request, endpoint.settings.origin, json_required=False
+        )
+        profile = await run_in_threadpool(endpoint.unbind, request, body)
+        return JSONResponse(
+            {"ok": True, "account": account_profile_payload(profile)},
+            headers=_NO_CACHE,
+        )
+    except AuthRequestError as error:
+        return error.response()
+    except (GitHubOAuthError, DeviceProofError, AccountSessionError) as error:
+        return _error(error.code, getattr(error, "status", 400))
+    except EmailAuthError as error:
+        return _error(error.code, error.status)
+    except VerificationUnavailable:
+        return _error("ACCOUNT_SESSION_UNAVAILABLE", 503)
+
+
 @router.get("/github/callback")
 async def github_callback(request: Request) -> RedirectResponse:
     try:
@@ -720,7 +836,9 @@ def _error(code: str, status: int, retry_after: int = 0) -> JSONResponse:
     response = JSONResponse(
         {
             "code": code,
-            "error": "GitHub 登录暂不可用" if status >= 500 else "GitHub 登录请求无效",
+            "error": _ERROR_MESSAGES.get(
+                code, "GitHub 登录暂不可用" if status >= 500 else "GitHub 登录请求无效"
+            ),
         },
         status_code=status,
         headers=_NO_CACHE,

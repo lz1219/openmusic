@@ -49,7 +49,13 @@ def import_accounts(connection: Connection, accounts: Sequence[LegacyAccount]) -
                 continue
 
             cursor.execute(
-                "SELECT * FROM wanwan.account WHERE id = %s FOR UPDATE", (account.id,)
+                """
+                SELECT id, email, email_verified_at_ms, nickname, room_user_id,
+                       password_salt, password_hash, created_at_ms, updated_at_ms,
+                       deleted_at_ms, deletion_pending
+                FROM wanwan.account WHERE id = %s FOR UPDATE
+                """,
+                (account.id,),
             )
             if cursor.fetchone() != row:
                 raise AccountImportConflict(

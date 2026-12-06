@@ -42,7 +42,7 @@ class PostgresEmailAccounts:
                            COALESCE((SELECT jsonb_agg(jsonb_build_object('provider', i.provider,
                               'username', i.username, 'avatarUrl', i.avatar_url, 'linkedAt', i.linked_at_ms)
                               ORDER BY i.provider) FROM wanwan.account_identity i WHERE i.account_id = a.id), '[]'::jsonb) AS identities
-                    FROM wanwan.account a WHERE a.id = %s AND a.deleted_at_ms IS NULL AND a.email IS NOT NULL
+                    FROM wanwan.account a WHERE a.id = %s AND a.deleted_at_ms IS NULL
                     """,
                     (account_id,),
                 )
@@ -54,6 +54,12 @@ class PostgresEmailAccounts:
         has_password = row.pop("has_password")
         identities = tuple(row.pop("identities"))
         account = EmailAccount(**row)
+        if account.email is None:
+            return (
+                SessionAccountProfile(account, has_password, identities)
+                if identities
+                else None
+            )
         email_identity = {
             "provider": "email",
             "username": "",

@@ -58,7 +58,7 @@ class EmailAuthError(RuntimeError):
 @dataclass(frozen=True)
 class EmailAccount:
     id: str
-    email: str
+    email: str | None
     email_verified_at_ms: int | None
     nickname: str
     room_user_id: str | None

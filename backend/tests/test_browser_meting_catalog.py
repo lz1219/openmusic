@@ -278,3 +278,40 @@ def test_invalid_metadata_maps_to_catalog_unavailable(body):
     with pytest.raises(MetingCatalogUnavailable) as error:
         catalog_songs(body)
     assert "private" not in str(error.value)
+
+
+def test_kugou_source_adapter_keeps_fixed_operations():
+    seen = []
+
+    def handle(request):
+        query = dict(request.url.params)
+        seen.append((query.get("server"), query.get("type"), query.get("id")))
+        if query.get("type") == "song":
+            return httpx2.Response(200, json=[{"id": query.get("id"), "title": "万万"}])
+        if query.get("type") == "url":
+            return httpx2.Response(
+                200,
+                json={"url": "http://fs.youthandroid2.kugou.com/song.mp3"},
+            )
+        return httpx2.Response(200, text="[00:00.00]歌词")
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            service = PublicMetingCatalog(
+                MetingCatalogSettings("https://meting.invalid", "test-token"), client
+            )
+            raw = await service.source_song("kugou", {"id": "abc123"}, "acct")
+            assert json.loads(raw) == [{"id": "abc123", "title": "万万"}]
+            assert (await service.source_playback("kugou", "abc123", "acct"))[
+                0
+            ].startswith('{"url":"http://fs.youthandroid2.kugou.com')
+            assert await service.source_lyrics("kugou", "abc123", "acct") == (
+                "[00:00.00]歌词"
+            )
+
+    asyncio.run(scenario())
+    assert seen == [
+        ("kugou", "song", "abc123"),
+        ("kugou", "url", "abc123"),
+        ("kugou", "lrc", "abc123"),
+    ]

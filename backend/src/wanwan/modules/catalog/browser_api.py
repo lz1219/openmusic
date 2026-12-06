@@ -40,10 +40,14 @@ from wanwan.modules.catalog.media import (
     MediaTicketInvalid,
     MediaUnavailable,
     RedisMediaTickets,
-    normalize_netease_stream_url,
+    normalize_kugou_stream_url,
+    normalize_stream_url,
     stream_netease_media,
 )
-from wanwan.modules.catalog.playback import normalize_netease_playback
+from wanwan.modules.catalog.playback import (
+    normalize_kugou_playback,
+    normalize_netease_playback,
+)
 from wanwan.modules.catalog.playlist_snapshots import (
     PlaylistSnapshots,
     PlaylistSnapshotsUnavailable,
@@ -72,6 +76,7 @@ _QUERY_PARAMETERS = {
 _TRACK = re.compile(r"[0-9]{1,32}")
 _LYRIC = re.compile(r"[A-Za-z0-9_-]{1,256}")
 _QUALITY = re.compile(r"[A-Za-z0-9_-]{1,32}")
+_KUGOU_ID = re.compile(r"[A-Za-z0-9]{1,64}")
 _NETEASE_SOURCE = {
     "id": "netease",
     "name": "网易",
@@ -127,7 +132,9 @@ def _catalog_error(
     return _error("请重新登录", error.status, code=error.code)
 
 
-def _valid_query(operation: str, params: dict[str, str]) -> bool:
+def _valid_query(
+    operation: str, params: dict[str, str], *, source: str = "netease"
+) -> bool:
     identifier = params.get("id", "")
     if operation == "search":
         return 0 < len(identifier.strip()) <= 120 and _valid_paging(params)
@@ -138,7 +145,8 @@ def _valid_query(operation: str, params: dict[str, str]) -> bool:
             None,
             "json",
         )
-    if not _TRACK.fullmatch(identifier):
+    identifier_pattern = _KUGOU_ID if source == "kugou" else _TRACK
+    if not identifier_pattern.fullmatch(identifier):
         return False
     if operation == "pic" and (size := params.get("size")) is not None:
         return bool(re.fullmatch(r"[0-9]{1,4}", size)) and 1 <= int(size) <= 2048
@@ -158,10 +166,12 @@ async def meting(request: Request) -> Response:
         return _error("音源参数无效", 400)
     source = params.pop("server", "")
     operation = params.pop("type", "")
-    if source != "netease" or operation not in _QUERY_PARAMETERS:
+    if source not in {"netease", "kugou"} or operation not in _QUERY_PARAMETERS:
+        return _error("音源或操作暂未接入", 503)
+    if source == "kugou" and operation != "url":
         return _error("音源或操作暂未接入", 503)
     if params.keys() - {"id", *_QUERY_PARAMETERS[operation]} or not _valid_query(
-        operation, params
+        operation, params, source=source
     ):
         return _error("音源参数无效", 400)
 
@@ -209,11 +219,17 @@ async def meting(request: Request) -> Response:
                 headers=_PRIVATE,
             )
 
-        body, upstream_host = await service.playback(params, session.account_id)
+        body, upstream_host = await service.playback(
+            {"server": source, **params}, session.account_id
+        )
         if is_missing_playback(body):
             return _error("no url", 403)
-        playback = normalize_netease_playback(body, upstream_host)
-        if playback is None or not normalize_netease_stream_url(playback["url"]):
+        playback = (
+            normalize_kugou_playback(body)
+            if source == "kugou"
+            else normalize_netease_playback(body, upstream_host)
+        )
+        if playback is None or normalize_stream_url(playback["url"]) is None:
             return _error("无法确认媒体地址", 502)
         tickets: RedisMediaTickets = request.app.state.browser_media_tickets
         ticket = await run_in_threadpool(
@@ -265,6 +281,77 @@ async def stream_media(ticket: str, request: Request) -> Response:
         )
     except MediaUnavailable:
         return _error("音频暂不可用", 502)
+
+
+@router.get("/music/kugou/song")
+async def kugou_song(request: Request) -> Response:
+    params = dict(request.query_params)
+    song_id = params.get("id", "")
+    if params.keys() != {"id"} or not _KUGOU_ID.fullmatch(song_id):
+        return _error("酷狗歌曲参数无效", 400)
+    service: PublicMetingCatalog = request.app.state.meting_catalog
+    try:
+        auth = _auth(request)
+        session = await run_in_threadpool(auth.require_signed_session, request, b"")
+        await _reserve(request, "query", session.account_id)
+        raw_song = await service.source_song(
+            "kugou", {"id": song_id}, session.account_id
+        )
+        rows = json.loads(raw_song.decode("utf-8"))
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+            return _error("酷狗歌曲不存在", 404)
+        row = rows[0]
+        raw_playback, _upstream_host = await service.source_playback(
+            "kugou", song_id, session.account_id
+        )
+        try:
+            playback = json.loads(raw_playback)
+            media_url = playback.get("url") if isinstance(playback, dict) else None
+        except (ValueError, RecursionError):
+            raise MetingCatalogUnavailable("Invalid Kugou playback") from None
+        if (
+            not isinstance(media_url, str)
+            or normalize_kugou_stream_url(media_url) is None
+        ):
+            return _error("酷狗音源暂无地址", 403)
+        tickets: RedisMediaTickets = request.app.state.browser_media_tickets
+        ticket = await run_in_threadpool(
+            tickets.issue, session.account_id, session.id, media_url
+        )
+        lyrics = ""
+        try:
+            lyrics = normalize_plain_lyrics(
+                await service.source_lyrics("kugou", song_id, session.account_id)
+            )
+        except MetingCatalogUnavailable:
+            pass
+        raw_duration = row.get("duration")
+        duration = (
+            round(float(raw_duration) * 1000)
+            if type(raw_duration) in {int, float} and 0 < raw_duration <= 86_400
+            else None
+        )
+        return JSONResponse(
+            {
+                "id": song_id,
+                "name": str(row.get("title") or row.get("name") or "未知歌曲"),
+                "artist": str(row.get("author") or row.get("artist") or "未知歌手"),
+                "url": f"{auth.origin}/api/music/stream/{ticket}",
+                "pic": "",
+                "duration": duration,
+                "lrc": lyrics,
+            },
+            headers=_PRIVATE,
+        )
+    except (
+        AccountSessionError,
+        DeviceProofError,
+        CatalogRateLimited,
+        VerificationUnavailable,
+    ) as error:
+        return _catalog_error(error)
+    except (MetingCatalogUnavailable, ValueError, RecursionError):
+        return _error("音乐源暂不可用", 502)
 
 
 async def _authorize_catalog_read(request: Request, scope: str = "query") -> None:

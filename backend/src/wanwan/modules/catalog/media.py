@@ -15,6 +15,7 @@ from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 _CDN_HOST = re.compile(r"m[0-9]{0,62}\.music\.126\.net")
+_KUGOU_CDN_HOST = re.compile(r"(?:[a-z0-9-]+\.)*kugou\.com")
 _TICKET = re.compile(r"[A-Za-z0-9_-]{43}")
 _NUMBER = r"[0-9]{1,19}"
 _RANGE = re.compile(rf"bytes=({_NUMBER})?-({_NUMBER})?", re.IGNORECASE)
@@ -39,6 +40,20 @@ class MediaUnavailable(RuntimeError):
 
 
 def normalize_netease_stream_url(url: str) -> str | None:
+    return _normalize_cdn_stream_url(url, _CDN_HOST, force_https=True)
+
+
+def normalize_kugou_stream_url(url: str) -> str | None:
+    return _normalize_cdn_stream_url(url, _KUGOU_CDN_HOST, force_https=False)
+
+
+def normalize_stream_url(url: str) -> str | None:
+    return normalize_netease_stream_url(url) or normalize_kugou_stream_url(url)
+
+
+def _normalize_cdn_stream_url(
+    url: str, host_pattern: re.Pattern[str], *, force_https: bool
+) -> str | None:
     if (
         not url
         or len(url) > 8192
@@ -55,11 +70,13 @@ def normalize_netease_stream_url(url: str) -> str | None:
     host = parsed.hostname or ""
     if (
         default_port is None
-        or not _CDN_HOST.fullmatch(host)
+        or not host_pattern.fullmatch(host)
         or parsed.netloc.lower() not in {host, f"{host}:{default_port}"}
     ):
         return None
-    return urlunsplit(("https", host, parsed.path or "/", parsed.query, ""))
+    scheme = "https" if force_https else parsed.scheme
+    netloc = host if parsed.port in {None, default_port} else f"{host}:{parsed.port}"
+    return urlunsplit((scheme, netloc, parsed.path or "/", parsed.query, ""))
 
 
 def _ticket_key(ticket: str) -> str:
@@ -80,7 +97,7 @@ class RedisMediaTickets:
             or ttl_seconds <= 0
         ):
             raise ValueError("Invalid media ticket scope or lifetime")
-        url = normalize_netease_stream_url(url)
+        url = normalize_stream_url(url)
         if url is None:
             raise MediaUnavailable("Invalid NetEase media URL")
         payload = json.dumps([account_id, session_id, url])
@@ -115,7 +132,7 @@ class RedisMediaTickets:
                 and len(record) == 3
                 and record[:2] == [account_id, session_id]
                 and isinstance(record[2], str)
-                and (url := normalize_netease_stream_url(record[2])) is not None
+                and (url := normalize_stream_url(record[2])) is not None
             ):
                 return url
         raise MediaTicketInvalid("Invalid media ticket")
@@ -129,7 +146,7 @@ async def stream_netease_media(
     head: bool = False,
 ) -> Response:
     """Use a dedicated client with TLS verification, trust_env=False and bounded limits."""
-    target = normalize_netease_stream_url(url)
+    target = normalize_stream_url(url)
     if target is None:
         raise MediaUnavailable("Invalid NetEase media URL")
 

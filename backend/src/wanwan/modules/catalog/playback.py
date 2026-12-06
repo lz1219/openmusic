@@ -2,6 +2,8 @@ import json
 import math
 from urllib.parse import urlsplit
 
+from wanwan.modules.catalog.media import normalize_kugou_stream_url
+
 _NETEASE_MEDIA_DOMAINS = ("163.com", "126.net", "netease.com")
 
 
@@ -52,6 +54,37 @@ def normalize_netease_playback(body: str, upstream_host: str) -> dict | None:
             playback["loudness"] = measures
     if data.get("trial") is True or _trial_interval(data.get("freeTrialInfo")):
         playback["trial"] = True
+    return playback
+
+
+def normalize_kugou_playback(body: str) -> dict | None:
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("success") is False or data.get("error"):
+        return None
+    raw_url = data.get("url")
+    if not isinstance(raw_url, str) or normalize_kugou_stream_url(raw_url) is None:
+        return None
+    playback = {"url": raw_url, "quality": ""}
+    quality = data.get("quality")
+    if isinstance(quality, str):
+        playback["quality"] = quality.strip()
+    duration = _number(data.get("duration"))
+    if duration is not None and 0 < duration <= 2**53 - 1:
+        playback["duration"] = math.floor(
+            (duration * 1000 if duration < 10_000 else duration) + 0.5
+        )
+    loudness = data.get("loudness")
+    if isinstance(loudness, dict):
+        measures = {
+            key: value
+            for key in ("gain", "peak", "lra")
+            if (value := _number(loudness.get(key))) is not None
+        }
+        if measures:
+            playback["loudness"] = measures
     return playback
 
 

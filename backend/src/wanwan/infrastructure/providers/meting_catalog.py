@@ -137,6 +137,35 @@ class PublicMetingCatalog:
             raise MetingCatalogUnavailable("Meting picture returned an unsafe URL")
         return CatalogPicture(redirect_url=url)
 
+    async def source_song(
+        self, source: str, parameters: dict[str, str], account_id: str = ""
+    ) -> bytes:
+        if source not in {"kugou"}:
+            raise ValueError("Unsupported Meting source")
+        if parameters.keys() != {"id"} or not re.fullmatch(
+            r"[A-Za-z0-9]{1,64}", parameters.get("id", "")
+        ):
+            raise ValueError("Invalid source song parameters")
+        return await self._read("song", {"server": source, **parameters}, account_id)
+
+    async def source_playback(
+        self, source: str, song_id: str, account_id: str = ""
+    ) -> tuple[str, str]:
+        if source not in {"kugou"} or not re.fullmatch(r"[A-Za-z0-9]{1,64}", song_id):
+            raise ValueError("Invalid source playback parameters")
+        body = await self._read("url", {"server": source, "id": song_id}, account_id)
+        return body.decode("utf-8", errors="replace"), httpx2.URL(
+            self._settings.base_url
+        ).host
+
+    async def source_lyrics(
+        self, source: str, song_id: str, account_id: str = ""
+    ) -> str:
+        if source not in {"kugou"} or not re.fullmatch(r"[A-Za-z0-9]{1,64}", song_id):
+            raise ValueError("Invalid source lyric parameters")
+        body = await self._read("lrc", {"server": source, "id": song_id}, account_id)
+        return body.decode("utf-8", errors="replace")
+
     async def playback(
         self, parameters: dict[str, str], account_id: str = ""
     ) -> tuple[str, str]:

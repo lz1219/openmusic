@@ -12,11 +12,14 @@ from wanwan.modules.catalog.media import (
     MediaTicketInvalid,
     MediaUnavailable,
     RedisMediaTickets,
+    normalize_kugou_stream_url,
     normalize_netease_stream_url,
+    normalize_stream_url,
     stream_netease_media,
 )
 
 URL = "https://m701.music.126.net/song.mp3?signature=example"
+KUGOU_URL = "http://fs.youthandroid2.kugou.com/song.mp3?signature=example"
 
 
 @pytest.mark.parametrize(
@@ -309,3 +312,25 @@ def test_upstream_header_timeout(monkeypatch):
                 await stream_netease_media(client, URL, None)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "https://kugou.com.attacker.test/song.mp3",
+        "https://127.0.0.1/song.mp3",
+        "https://user:secret@fs.youthandroid2.kugou.com/song.mp3",
+        "https://fs.youthandroid2.kugou.com:8443/song.mp3",
+        "http://fs.youthandroid2.kugou.com/song.mp3#fragment",
+    ],
+)
+def test_kugou_stream_url_rejects_ambiguous_or_untrusted_hosts(candidate):
+    assert normalize_kugou_stream_url(candidate) is None
+
+
+def test_kugou_ticket_keeps_only_allowlisted_http_cdn():
+    redis = fakeredis.FakeRedis()
+    tickets = RedisMediaTickets(redis)
+    assert normalize_stream_url(KUGOU_URL) == KUGOU_URL
+    ticket = tickets.issue("account", "device", KUGOU_URL)
+    assert tickets.resolve(ticket, "account", "device") == KUGOU_URL

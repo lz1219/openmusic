@@ -1,0 +1,38 @@
+name: wanwan-candidate
+
+services:
+  wanwan:
+    image: ${WANWAN_CANDIDATE_IMAGE:?set a versioned local candidate image tag}
+    build:
+      context: ../../backend
+      args:
+        PYTHON_IMAGE: ${WANWAN_PYTHON_IMAGE:-python:3.13-slim}
+        UV_IMAGE: ${WANWAN_UV_IMAGE:-ghcr.io/astral-sh/uv:0.13.13}
+    env_file:
+      - ${WANWAN_CANDIDATE_ENV_FILE:?set the absolute path of the candidate env file}
+    ports:
+      - "127.0.0.1:${WANWAN_CANDIDATE_PORT:-4080}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: ${WANWAN_CANDIDATE_MEMORY:-256m}
+    cpus: ${WANWAN_CANDIDATE_CPUS:-0.75}
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "/opt/wanwan/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 4s
+      retries: 4
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "8m"
+        max-file: "2"

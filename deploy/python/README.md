@@ -1,0 +1,30 @@
+# 万万 Python 候选部署
+
+建议将分支检出至 `/opt/wanwan-candidate/source`，候选配置放在 `/opt/wanwan-candidate/config/app.env`。Docker Compose 服务监听 `127.0.0.1:4080`。运维通过 SSH 转发或已有本地反代访问隔离端口。旧站的 Compose、端口和 Tunnel 配置独立维护。
+
+## 配置与迁移
+
+1. 为候选准备已有 PostgreSQL 和 Redis 中的隔离数据入口。环境文件以 `0600` 保存 `WANWAN_DATABASE_URL`。按要演练的功能补入 Redis URL、设备会话、Meting、管理员等配置。Compose 对单引号内的值按字面处理，含 `$` 的凭据应按此引用。应用使用与浏览器同源的 `WANWAN_AUTH_ORIGIN`。 [功能开关](../../docs/development.md)
+2. 在同一检出的 `backend/` 目录对候选数据库运行 `flyway -configFiles=flyway.toml migrate` 和 `flyway -configFiles=flyway.toml validate`。凭据从受限环境注入。不要在启动容器时自动执行迁移。
+3. 候选库首次启动前，用 `uv run --locked python -m wanwan.modules.station.import_selection <选曲快照>` 写入已验证的首页选曲。更新已有选曲时提供 `--expected-revision`。
+
+## 启动、更新与恢复
+
+```bash
+cd /opt/wanwan-candidate/source
+export WANWAN_CANDIDATE_IMAGE="wanwan-candidate:$(git rev-parse HEAD)"
+export WANWAN_CANDIDATE_ENV_FILE=/opt/wanwan-candidate/config/app.env
+bash deploy/python/candidate.sh up
+curl --fail --silent --show-error http://127.0.0.1:4080/api/health
+curl --fail --silent --show-error http://127.0.0.1:4080/api/station-selection
+```
+
+`up` 校验 Compose 配置、构建当前镜像并等待业务探活。更新用新提交和新标签执行相同步骤。保留前一镜像标签，恢复应用时将变量改回已验收的旧标签，并执行 `bash deploy/python/candidate.sh start`。数据库回退按发布演练处理。状态用 `status` 查看，演练后可用 `stop` 停止候选。镜像标签可在 `docker compose -f deploy/python/compose.yaml images` 核对。
+
+`WANWAN_CANDIDATE_PORT`、`WANWAN_CANDIDATE_MEMORY`、`WANWAN_CANDIDATE_CPUS` 可覆盖默认端口和上限。可以通过 `WANWAN_PYTHON_IMAGE` 与 `WANWAN_UV_IMAGE` 配置服务器可访问的构建镜像源或固定摘要。
+
+容器内的回环属于容器。连宿主服务可在配置中使用 `host.docker.internal`，宿主服务本身须在 Docker 可达的接口监听并保持原有网络限制。需要真实客户端 IP 时，由受控反代重写转发头，并用 `FORWARDED_ALLOW_IPS` 指定可信代理地址。正式启用反代前确认 WebSocket 转发和同源 Range 仍正常，访问日志省略音频凭据路径。
+
+## 验收范围
+
+Linux 构建检查验证镜像、SQL 初始数据、健康、首页选曲、重启恢复和非 root 身份。生产迁移使用 Flyway。旧账号、真实音源、共享会员、双端共听、同机资源、回退和数据对账按发布看板单独验收。 [全量发布要求](../../docs/design/Req-20261206-后端重构/release.md)

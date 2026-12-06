@@ -1,0 +1,71 @@
+name: Python candidate
+
+on:
+  push:
+    branches: [wanwan-rewrite]
+    paths:
+      - backend/**
+      - deploy/python/**
+      - .github/workflows/python-candidate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: wanwan
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U fixture -d wanwan"
+          --health-interval 3s --health-timeout 3s --health-retries 10
+    env:
+      WANWAN_CANDIDATE_IMAGE: wanwan-ci:${{ github.sha }}
+      WANWAN_CANDIDATE_PORT: 4080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize synthetic database
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PG_HOST_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U fixture -d wanwan -c "CREATE SCHEMA wanwan"
+          while IFS= read -r migration; do
+            docker exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U fixture -d wanwan < "$migration"
+          done < <(printf '%s\n' backend/migrations/V*.sql | sort -V)
+          docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U fixture -d wanwan \
+            -c "INSERT INTO wanwan.station_selection (id, revision) VALUES (1, 1)" \
+            -c "INSERT INTO wanwan.station_track VALUES (1, 1, 'netease', '101', 'Linux fixture', '', '', '', NULL)"
+          candidate_env="$RUNNER_TEMP/wanwan-candidate.env"
+          printf 'WANWAN_DATABASE_URL=postgresql://fixture:fixture-only@host.docker.internal:%s/wanwan\n' \
+            "$PG_HOST_PORT" > "$candidate_env"
+          printf 'WANWAN_CANDIDATE_ENV_FILE=%s\n' "$candidate_env" >> "$GITHUB_ENV"
+
+      - name: Build, start and restart the candidate
+        run: |
+          bash deploy/python/candidate.sh up
+          curl --fail --silent --show-error http://127.0.0.1:4080/api/health | jq -e '.ok == true'
+          curl --fail --silent --show-error http://127.0.0.1:4080/api/station-selection | jq -e '.songs[0].id == "101"'
+          bash deploy/python/candidate.sh stop
+          bash deploy/python/candidate.sh start
+          curl --fail --silent --show-error http://127.0.0.1:4080/api/station-selection | jq -e '.songs[0].id == "101"'
+          container_id="$(docker compose -f deploy/python/compose.yaml ps -q wanwan)"
+          docker inspect --format '{{.Config.User}}' "$container_id" | grep -Fx '10001:10001'
+          docker stats --no-stream "$container_id"
+
+      - name: Candidate status and logs
+        if: failure() && env.WANWAN_CANDIDATE_ENV_FILE != ''
+        run: |
+          bash deploy/python/candidate.sh status
+          docker compose -f deploy/python/compose.yaml logs --tail=60 wanwan

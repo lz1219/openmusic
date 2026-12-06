@@ -1,6 +1,6 @@
 # 万万 Python 候选部署
 
-建议将分支检出至 `/opt/wanwan-candidate/source`，候选配置放在 `/opt/wanwan-candidate/config/app.env`。Docker Compose 服务监听 `127.0.0.1:4080`。运维通过 SSH 转发或已有本地反代访问隔离端口。旧站的 Compose、端口和 Tunnel 配置独立维护。
+建议将分支检出至 `/opt/wanwan-candidate/source`，候选配置放在 `/opt/wanwan-candidate/config/app.env`。Python 容器监听 `4000`，隔离阶段通过宿主机的 `127.0.0.1:4080` 访问。运维通过 SSH 转发或已有本地反代访问隔离端口。旧站的 Compose、端口和 Tunnel 配置独立维护。
 
 ## 配置与迁移
 
@@ -22,6 +22,8 @@ curl --fail --silent --show-error http://127.0.0.1:4080/api/station-selection
 `up` 校验 Compose 配置、构建当前镜像并等待业务探活。更新用新提交和新标签执行相同步骤。保留前一镜像标签，恢复应用时将变量改回已验收的旧标签，并执行 `bash deploy/python/candidate.sh start`。数据库回退按发布演练处理。状态用 `status` 查看，演练后可用 `stop` 停止候选。镜像标签可在 `docker compose -f deploy/python/compose.yaml images` 核对。
 
 `WANWAN_CANDIDATE_PORT`、`WANWAN_CANDIDATE_MEMORY`、`WANWAN_CANDIDATE_CPUS` 可覆盖默认端口和上限。可以通过 `WANWAN_PYTHON_IMAGE` 与 `WANWAN_UV_IMAGE` 配置服务器可访问的构建镜像源或固定摘要。
+
+通过正式切换验收后，先停旧 Web 服务释放宿主机 `4000`，再设置 `WANWAN_CANDIDATE_PORT=4000` 并启动已验收的 Python 镜像。此时健康检查地址为 `http://127.0.0.1:4000/api/health`。如果反代使用容器名访问，目标容器的端口仍为 `4000`。
 
 容器内的回环属于容器。连宿主服务可在配置中使用 `host.docker.internal`，宿主服务本身须在 Docker 可达的接口监听并保持原有网络限制。需要真实客户端 IP 时，由受控反代重写转发头，并用 `FORWARDED_ALLOW_IPS` 指定可信代理地址。正式启用反代前确认 WebSocket 转发和同源 Range 仍正常，访问日志省略音频凭据路径。
 

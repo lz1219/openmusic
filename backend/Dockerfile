@@ -16,5 +16,5 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /opt/wanwan
 COPY --from=builder /opt/wanwan/.venv ./.venv
 USER 10001:10001
-EXPOSE 8080
-CMD ["/opt/wanwan/.venv/bin/python", "-m", "uvicorn", "wanwan.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-access-log"]
+EXPOSE 4000
+CMD ["/opt/wanwan/.venv/bin/python", "-m", "uvicorn", "wanwan.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "4000", "--workers", "1", "--no-access-log"]

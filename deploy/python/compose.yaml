@@ -11,7 +11,7 @@ services:
     env_file:
       - ${WANWAN_CANDIDATE_ENV_FILE:?set the absolute path of the candidate env file}
     ports:
-      - "127.0.0.1:${WANWAN_CANDIDATE_PORT:-4080}:8080"
+      - "127.0.0.1:${WANWAN_CANDIDATE_PORT:-4080}:4000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
@@ -26,7 +26,7 @@ services:
     cpus: ${WANWAN_CANDIDATE_CPUS:-0.75}
     stop_grace_period: 20s
     healthcheck:
-      test: ["CMD", "/opt/wanwan/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).close()"]
+      test: ["CMD", "/opt/wanwan/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/api/health', timeout=3).close()"]
       interval: 10s
       timeout: 4s
       retries: 4

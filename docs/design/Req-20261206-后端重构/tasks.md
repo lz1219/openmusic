@@ -27,7 +27,8 @@
 ## Web 构建与旧服务解耦
 
 - `a4ef78e` 和 `104d4f7` 将站点元信息、房间 AI 预设和模型能力判断移到 `static/.shared/`，旧 Node 原路径保留转接。第一次干净导出复现了漏掉的两个 AI 类型依赖，第二次已重新从 Git 导出，无 `server/` 目录。
-- Windows Node `22.14.0` 的旧服务回归通过 221 项、跳过 2 项。第二次干净导出的 `npm run build:check`、Web 单测以及旧版 ZIP 解包加载验证尚待确认。构建入口、产物和包路径见 [清理证据](release.md#清理证据)。
+- Windows Node `22.14.0` 的旧服务回归通过 221 项、跳过 2 项。无 `server/` 的干净导出通过 `npm --prefix client test` 和 `npm --prefix client run build:check`，实查首页 canonical、验证标签、robots、sitemap、版本与 Folia 产物。
+- 旧版发布脚本成功生成 ZIP，核对目录项并从归档暂存目录加载了三个转接模块。升级器接受三个 `static/.shared/` 模块路径，但整包解压遇到已有的白名单冲突。发布脚本打入 `server/scripts/rollback-room-chat.mjs`，升级器拒绝该路径并返回 `UPDATE_ARCHIVE_UNSAFE`。T11 演练前需核对脚本的升级与回退用途，修正归档和升级器契约，再复跑完整解包。见 [清理证据](release.md#清理证据)。
 
 ## 2026-12-06 设计基线
 

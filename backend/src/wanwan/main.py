@@ -64,6 +64,7 @@ from wanwan.modules.rooms.presence_store import RedisRoomPresence
 from wanwan.modules.rooms.realtime import RealtimeDispatcher, RealtimeRooms
 from wanwan.modules.rooms.repository import RoomRepository
 from wanwan.modules.rooms.service import RoomService
+from wanwan.modules.site.api import router as site_router
 from wanwan.modules.station.api import router as station_router
 from wanwan.modules.station.models import load_snapshot
 from wanwan.modules.station.repository import StationUnavailable, read_selection
@@ -328,6 +329,7 @@ def create_app(
     application = FastAPI(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
+    application.include_router(site_router)
     application.include_router(station_router)
     if admin_settings is not None:
         application.include_router(admin_router)

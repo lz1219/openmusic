@@ -17,6 +17,18 @@
 | T11 | 全量发布与回退演练 | 待办 | AC-3、AC-4、AC-8 | 已盘点镜像切回和持久写入回放条件 | 见 [隔离演练与切回条件](release.md#隔离演练与切回条件)。T7–T10 后验证同机容量、全入口切换和写入回退 |
 | T12 | GitHub 定名、旧代码清理与最终推送 | 待办 | AC-8 | 已确定仓库名 `lz1219/wanwan` 和清理范围 | [上线与清理证据](release.md)。待 T11 完成后验证干净检出、清理 Node 及无调用资源、检查发布引用并推送最终版本 |
 
+## 换模型接手
+
+1. 从 `wanwan-rewrite` 继续。先读仓库 `AGENTS.md`、`.agents/skills/relay-change/SKILL.md`、[全量替换设计](replacement.md)和[上线与回退](release.md)。每批先更新设计和验收，接着实现、测试、提交并补实测证据。数据库新增字段同步加注释。工作树有其他未提交的 UI、品牌与打包改动，使用 `git status --short` 核对归属，按路径暂存本批改动。
+2. 正式 Python 容器和宿主机沿用 `4000`。隔离候选走 `127.0.0.1:4080`。复用现有 PostgreSQL、Redis 和 Meting。Linux GitHub Actions 已验证候选镜像启动并读取选曲，目标服务器上的候选部署、Flyway、同机资源和回切仍待验收。服务器连接资料按用户授权从受限位置取用。最新只读 SSH 探测在执行前被运行环境拒绝，现网此次未切换。
+3. 下一批优先完成 T8 的真实 SMTP、Turnstile、OAuth 与旧账号抽样，以及 T9 的真实 Meting 会员贡献、撤销与播放对账。同步推进独立模块，详见 [账号与曲库](accounts-library.md)、[共享会员](memberships.md)、[音源](catalog.md)和[房间](rooms-baseline.md)。合成夹具已经通过的场景见本页记录，正式账号和会员数据的对账仍需在隔离站点完成。
+4. 上线前完成 T10 的管理与客户端分发缺项，再按 T11 演练失败回退并验证新写入的保存方式。生产验证通过后才清理 Node 运行时和遗留脚本，最后重验干净检出，完成 GitHub 改名与推送。优先单模型完成连续工作，子智能体仅用于确有收益的独立任务。
+
+## Web 构建与旧服务解耦
+
+- `a4ef78e` 和 `104d4f7` 将站点元信息、房间 AI 预设和模型能力判断移到 `static/.shared/`，旧 Node 原路径保留转接。第一次干净导出复现了漏掉的两个 AI 类型依赖，第二次已重新从 Git 导出，无 `server/` 目录。
+- Windows Node `22.14.0` 的旧服务回归通过 221 项、跳过 2 项。第二次干净导出的 `npm run build:check`、Web 单测以及旧版 ZIP 解包加载验证尚待确认。构建入口、产物和包路径见 [清理证据](release.md#清理证据)。
+
 ## 2026-12-06 设计基线
 
 - 当前 `openmusic-ui` 工作树在 Windows、Node `v22.14.0` 上执行 `npm --prefix server test`，ESLint 通过，221 项测试通过、2 项跳过。现有 GitHub CI 使用 Node 20，待按候选部署环境重测。

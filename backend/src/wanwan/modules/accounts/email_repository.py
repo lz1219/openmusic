@@ -17,6 +17,17 @@ class PostgresEmailAccounts:
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
 
+    def require_session_schema(self) -> None:
+        try:
+            with self._pool.connection() as connection:
+                connection.execute(
+                    "SELECT session_generation FROM wanwan.account LIMIT 0"
+                )
+        except (Error, PoolTimeout, TooManyRequests):
+            raise RuntimeError(
+                "Device sessions require an accessible Flyway V14 schema"
+            ) from None
+
     def find_profile(self, account_id: str) -> SessionAccountProfile | None:
         try:
             with (
@@ -26,6 +37,7 @@ class PostgresEmailAccounts:
                 cursor.execute(
                     """
                     SELECT a.id, a.email, a.email_verified_at_ms, a.nickname, a.room_user_id, a.created_at_ms,
+                           a.session_generation,
                            a.password_hash IS NOT NULL AS has_password,
                            COALESCE((SELECT jsonb_agg(jsonb_build_object('provider', i.provider,
                               'username', i.username, 'avatarUrl', i.avatar_url, 'linkedAt', i.linked_at_ms)
@@ -72,6 +84,7 @@ class PostgresEmailAccounts:
                 cursor.execute(
                     """
                     SELECT id, email, email_verified_at_ms, nickname, room_user_id, created_at_ms,
+                           session_generation,
                            password_salt, password_hash
                     FROM wanwan.account WHERE email = %s AND deleted_at_ms IS NULL
                     """,
@@ -85,6 +98,33 @@ class PostgresEmailAccounts:
         salt, password_hash = row.pop("password_salt"), row.pop("password_hash")
         password = LegacyPassword(salt=salt, hash=password_hash) if salt else None
         return EmailCredential(EmailAccount(**row), password)
+
+    def replace_password(
+        self, account: EmailAccount, password: LegacyPassword
+    ) -> int | None:
+        try:
+            with self._pool.connection() as connection:
+                row = connection.execute(
+                    """
+                    UPDATE wanwan.account SET password_salt = %s, password_hash = %s,
+                        session_generation = session_generation + 1,
+                        updated_at_ms = greatest(updated_at_ms, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+                    WHERE id = %s AND email = %s AND deleted_at_ms IS NULL
+                      AND email_verified_at_ms > 0 AND password_hash IS NOT NULL
+                      AND session_generation = %s
+                    RETURNING session_generation
+                    """,
+                    (
+                        password.salt,
+                        password.hash,
+                        account.id,
+                        account.email,
+                        account.session_generation,
+                    ),
+                ).fetchone()
+                return row[0] if row else None
+        except (Error, PoolTimeout, TooManyRequests):
+            raise EmailAuthError("ACCOUNT_STORAGE_UNAVAILABLE", 503) from None
 
     def create_with_email(
         self, account: EmailAccount, password: LegacyPassword

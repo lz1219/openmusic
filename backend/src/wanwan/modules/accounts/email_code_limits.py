@@ -45,9 +45,15 @@ class RedisEmailCodeLimiter:
         self._limits = limits
 
     def reserve(self, source: str, email: str) -> int:
+        return self._reserve_email_code("email-code", source, email)
+
+    def reserve_password_reset_code(self, source: str, email: str) -> int:
+        return self._reserve_email_code("password-reset-code", source, email)
+
+    def _reserve_email_code(self, operation: str, source: str, email: str) -> int:
         cfg = self._limits
         return self._reserve(
-            "email-code",
+            operation,
             (
                 ("source", source, cfg.source_requests, cfg.window_seconds),
                 ("email", email, cfg.email_requests, cfg.window_seconds),
@@ -60,6 +66,11 @@ class RedisEmailCodeLimiter:
         if operation == "register":
             return self._reserve(
                 "register", (("source", source, 5, 600), ("email", email, 3, 600))
+            )
+        if operation == "password-reset":
+            return self._reserve(
+                "password-reset",
+                (("source", source, 12, 60), ("email", email, 8, 900)),
             )
         if operation == "login":
             return self._reserve(

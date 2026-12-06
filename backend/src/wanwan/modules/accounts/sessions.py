@@ -14,7 +14,8 @@ from wanwan.modules.accounts.device_proof import DevicePublicKey, VerifiedDevice
 _ISSUE = """
 if redis.call('EXISTS', KEYS[1]) ~= 0 then return 0 end
 redis.call('HSET', KEYS[1], 'account', ARGV[1], 'x', ARGV[2], 'y', ARGV[3],
-  'access', ARGV[4], 'refresh', ARGV[5], 'access_until', ARGV[6], 'refresh_until', ARGV[7])
+  'access', ARGV[4], 'refresh', ARGV[5], 'access_until', ARGV[6], 'refresh_until', ARGV[7],
+  'generation', ARGV[8])
 redis.call('PEXPIREAT', KEYS[1], ARGV[7])
 return 1
 """
@@ -66,6 +67,7 @@ class AccountSession:
     key: DevicePublicKey
     access_until_ms: int
     refresh_until_ms: int
+    generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,9 @@ class RedisAccountSessions:
         except RedisError:
             raise _unavailable() from None
 
-    def issue(self, account_id: str, key: DevicePublicKey) -> SessionCredentials:
+    def issue(
+        self, account_id: str, key: DevicePublicKey, generation: int = 0
+    ) -> SessionCredentials:
         now = self.now()
         session = AccountSession(
             token_urlsafe(18),
@@ -106,6 +110,7 @@ class RedisAccountSessions:
             key,
             now + self._policy.access_seconds * 1000,
             now + self._policy.refresh_seconds * 1000,
+            generation,
         )
         pair = _new_pair(session)
         result = self._eval(
@@ -118,6 +123,7 @@ class RedisAccountSessions:
             _hash(pair.refresh),
             session.access_until_ms,
             session.refresh_until_ms,
+            session.generation,
         )
         if result != 1:
             raise _unavailable()
@@ -134,15 +140,16 @@ class RedisAccountSessions:
             "access_until",
             "refresh_until",
             "refresh" if refresh else "access",
+            "generation",
         )
         try:
             stored = self._client.hmget(self._keys(session_id)[0], fields)
         except RedisError:
             raise _unavailable() from None
-        if any(value is None for value in stored):
+        if any(value is None for value in stored[:-1]):
             return None
         account_id, x, y, access_until, refresh_until, current_digest = map(
-            _text, stored
+            _text, stored[:-1]
         )
         if not compare_digest(current_digest, _hash(token)):
             return None
@@ -153,6 +160,7 @@ class RedisAccountSessions:
                 DevicePublicKey(x, y),
                 int(access_until),
                 int(refresh_until),
+                int(_text(stored[-1])) if stored[-1] is not None else 0,
             )
         except ValueError:
             raise _unavailable() from None

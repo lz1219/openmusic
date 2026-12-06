@@ -123,6 +123,7 @@ def create_account_endpoints(
         )
         sessions = None
         if settings.session_site_key is not None:
+            repository.require_session_schema()
             sessions = AccountSessionEndpoint(
                 settings.origin,
                 settings.session_site_key,

@@ -76,7 +76,7 @@ V6 的隔离写入演练同时启用设备会话与 `WANWAN_MEMBERSHIP_WRITER_EN
 
 隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。
 
-在同一候选启用邮箱注册、登录、设备会话时再配置 `WANWAN_DEVICE_SESSIONS_ENABLED=1` 与 `WANWAN_TURNSTILE_SITE_KEY`，通过 HTTPS 验证两套会话。旧 Node Cookie 与 Python Cookie 各用独立名称，发布前在同一域名的隔离配置验证重新登录。
+在同一候选启用邮箱注册、登录、找回密码和设备会话时，先应用 Flyway V14，再配置 `WANWAN_DEVICE_SESSIONS_ENABLED=1` 与 `WANWAN_TURNSTILE_SITE_KEY`。将发码和重置路径与原有登录路径一同转发至 Python。旧 Node Cookie 与 Python Cookie 各用独立名称，发布前通过同一域名的隔离 HTTPS 配置验证密码重置和设备重新登录。
 
 ### 隔离管理员与站长选曲
 

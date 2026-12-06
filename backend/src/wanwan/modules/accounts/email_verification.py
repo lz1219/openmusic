@@ -32,6 +32,7 @@ class VerificationTarget:
     email: str
     purpose: Literal["register", "password-reset", "bind"]
     account_id: str | None = None
+    generation: int | None = None
 
     def __post_init__(self) -> None:
         email = self.email.strip().lower()
@@ -44,6 +45,10 @@ class VerificationTarget:
                 )
         elif not re.fullmatch(r"acct_[A-Za-z0-9_-]{16,64}", self.account_id or ""):
             raise ValueError("Verification requires an account ID")
+        if self.generation is not None and (
+            self.purpose != "password-reset" or self.generation < 0
+        ):
+            raise ValueError("Invalid password reset generation")
         object.__setattr__(self, "email", email)
 
 
@@ -132,6 +137,8 @@ class EmailVerificationService:
 
     def _scope(self, target: VerificationTarget) -> str:
         identity = f"{target.purpose}\n{target.account_id or ''}\n{target.email}"
+        if target.generation is not None:
+            identity += f"\n{target.generation}"
         return digest(
             self._secret, f"email-target\n{identity}".encode(), "sha256"
         ).hex()

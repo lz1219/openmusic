@@ -1,4 +1,5 @@
 from asyncio import CancelledError, Event, Lock, Task, create_task, sleep
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -52,6 +53,7 @@ class RealtimeIdentity:
     session_id: str
     access_token: str = field(repr=False)
     nickname: str = field(compare=False)
+    generation: int = 0
 
 
 @dataclass
@@ -158,12 +160,19 @@ class RealtimeRooms:
         return self._identity(session, token)
 
     def _identity(self, session: AccountSession, token: str) -> RealtimeIdentity:
-        profile = self._auth.find_profile(session.account_id)
-        if profile is None or not profile.account.room_user_id:
+        profile = self._auth.profile_for_session(session)
+        if profile is None:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+        if not profile.account.room_user_id:
             raise AccountSessionError("ACCOUNT_IDENTITY_MISMATCH")
         account: EmailAccount = profile.account
         return RealtimeIdentity(
-            account.id, account.room_user_id, session.id, token, account.nickname
+            account.id,
+            account.room_user_id,
+            session.id,
+            token,
+            account.nickname,
+            session.generation,
         )
 
     async def authorized(self, sid: str) -> RealtimeIdentity:
@@ -474,12 +483,26 @@ class RealtimeRooms:
                 self._schedule_departure(live, grace=True)
 
     async def close_account_session(self, session_id: str) -> None:
+        await self._close_connections(
+            lambda identity: identity.session_id == session_id
+        )
+
+    async def close_account_generation(self, account_id: str, generation: int) -> None:
+        await self._close_connections(
+            lambda identity: (
+                identity.account_id == account_id and identity.generation < generation
+            )
+        )
+
+    async def _close_connections(
+        self, revoked: Callable[[RealtimeIdentity], bool]
+    ) -> None:
         for sid, live in tuple(self._live.items()):
-            if live.identity.session_id != session_id:
+            if not revoked(live.identity):
                 continue
             async with live.lock:
                 current = self._live.get(sid)
-                if current is None or current.identity.session_id != session_id:
+                if current is not live or not revoked(current.identity):
                     continue
                 del self._live[sid]
                 await self.server.leave_room(sid, "room:" + current.room_id)

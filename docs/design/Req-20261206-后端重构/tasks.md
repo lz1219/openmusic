@@ -125,3 +125,8 @@
 - [x] 增加 Python 镜像、独立 Compose 与启动脚本。Compose CLI 已核对项目名称、回环绑定、只读根目录和默认 256 MiB 上限。发布运行手册记录迁移、更新和镜像回退操作。
 - [x] GitHub Actions 的 Linux 全新检出通过 PostgreSQL 初始化、Python 镜像构建、同一 Compose 的健康与选曲接口、使用同一镜像重启和非 root 身份检查。Git Bash 语法和用法退出码也已验证。 [Linux 运行记录](https://github.com/lz1219/openmusic/actions/runs/47595364558)
 - [ ] 本机 Docker 守护进程未运行，服务器 SSH 只读探测返回身份验证失败。目标主机上的 Flyway、镜像启动、同机 CPU 与内存及 Linux 路由回退仍待验收。
+
+## V14 找回密码与旧设备撤销
+
+- [x] 真实隔离 PostgreSQL、Redis 与 Python HTTP 验证相同的正常发码回执、错误人机校验、错误及跨用途验证码、并发一次消费、两个旧设备的刷新和业务访问失效、其他账号不受影响、重置后的登录竞态拒绝及新密码登录。确认 V14 字段注释、旧 Redis 会话版本兼容和旧实时连接重新授权被拒。房间测试验证按账号和版本移除旧连接。Python 回归 235 项通过、2 项跳过。
+- [ ] 实际 SMTP、Turnstile 和浏览器找回密码表单仍需隔离 HTTPS 环境联调。用户已补充 SSH 口令方式和固定主机指纹，运行环境在执行前拒绝了新的只读 SSH 探测，尚未复核该口令。

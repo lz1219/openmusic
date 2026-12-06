@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass, field
+from hashlib import sha256
 from secrets import token_urlsafe
 from time import time_ns
 from typing import Protocol
@@ -62,6 +63,7 @@ class EmailAccount:
     nickname: str
     room_user_id: str | None
     created_at_ms: int
+    session_generation: int = 0
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,9 @@ class EmailAccountStore(Protocol):
     def create_with_email(
         self, account: EmailAccount, password: LegacyPassword
     ) -> bool: ...
+    def replace_password(
+        self, account: EmailAccount, password: LegacyPassword
+    ) -> int | None: ...
 
 
 class EmailAuthService:
@@ -136,6 +141,41 @@ class EmailAuthService:
             raise EmailAuthError("AUTH_INVALID", 401)
         return record.account
 
+    def request_password_reset(self, email: str) -> VerificationReceipt:
+        email, account = self._recovery_account(email)
+        if account is None:
+            surrogate = "acct_" + sha256(email.encode()).hexdigest()
+            target = VerificationTarget(email, "password-reset", surrogate, 0)
+            return self._verification.suppress_delivery(target)
+        return self._verification.request(_recovery_target(email, account))
+
+    def reset_password(self, email: str, password: str, code: str) -> tuple[str, int]:
+        email, account = self._recovery_account(email)
+        if not password_length_valid(password, minimum=8):
+            raise EmailAuthError("INVALID_PASSWORD", 400)
+        if account is None or not re.fullmatch(r"[0-9]{6}", code):
+            raise EmailAuthError("INVALID_EMAIL_CODE", 400)
+        if not self._verification.consume(_recovery_target(email, account), code):
+            raise EmailAuthError("INVALID_EMAIL_CODE", 400)
+        credential = create_email_password(password)
+        generation = self._accounts.replace_password(account, credential)
+        if generation is None:
+            raise EmailAuthError("INVALID_EMAIL_CODE", 400)
+        return account.id, generation
+
+    def _recovery_account(self, raw_email: str) -> tuple[str, EmailAccount | None]:
+        email = raw_email.strip().lower()
+        if len(email) > 254 or not valid_email(email):
+            raise EmailAuthError("INVALID_EMAIL", 400)
+        record = self._accounts.find_by_email(email)
+        if (
+            record is None
+            or record.password is None
+            or not record.account.email_verified_at_ms
+        ):
+            return email, None
+        return email, record.account
+
     def _registration_target(self, email: str) -> VerificationTarget:
         try:
             target = VerificationTarget(email, "register")
@@ -144,3 +184,9 @@ class EmailAuthService:
         if target.email.rsplit("@", 1)[1] not in self._registration_domains:
             raise EmailAuthError("EMAIL_DOMAIN_NOT_ALLOWED", 400)
         return target
+
+
+def _recovery_target(email: str, account: EmailAccount) -> VerificationTarget:
+    return VerificationTarget(
+        email, "password-reset", account.id, account.session_generation
+    )

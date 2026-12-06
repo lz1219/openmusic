@@ -172,6 +172,14 @@ def create_app(
                         application.state.email_code_endpoint = code
                         if sessions is not None:
                             application.state.account_session_endpoint = sessions
+                            application.state.password_reset_endpoint = (
+                                EmailCodeEndpoint(
+                                    sessions.origin,
+                                    limiter.reserve_password_reset_code,
+                                    sessions.verify_challenge,
+                                    sessions.auth.request_password_reset,
+                                )
+                            )
                             application.state.favorites_endpoint = FavoritesEndpoint(
                                 PostgresFavorites(pool), limiter.reserve_library
                             )
@@ -352,6 +360,9 @@ def create_app(
             raise ValueError("Realtime rooms require device sessions")
         realtime = RealtimeRooms(application, origin)
         application.state.close_room_session = realtime.close_account_session
+        application.state.close_room_account_generation = (
+            realtime.close_account_generation
+        )
         application.add_middleware(
             RealtimeDispatcher, transport=realtime.transport, origin=origin
         )

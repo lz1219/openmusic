@@ -50,6 +50,7 @@ _MESSAGES = {
     "ACCOUNT_DEVICE_PROOF_REPLAY": "设备证明已使用，请重试",
     "ACCOUNT_REFRESH_INVALID": "登录已过期，请重新登录",
     "ACCOUNT_SESSION_INVALID": "登录已过期，请重新登录",
+    "ACCOUNT_STORAGE_UNAVAILABLE": "账户服务暂不可用，请稍后重试",
     "ACCOUNT_RATE_LIMITED": "账户操作过于频繁，请稍后重试",
     "HUMAN_CHECK_REQUIRED": "请先完成人机校验",
     "HUMAN_CHECK_FAILED": "人机校验未通过或已过期，请重新验证",
@@ -95,15 +96,17 @@ class AccountSessionEndpoint:
         else:
             account = self.auth.login(payload.email, payload.password)
         profile = self._require_profile(account.id)
+        if account.session_generation != profile.account.session_generation:
+            raise AccountSessionError("AUTH_INVALID")
         self._revoke_cookies(request)
-        pair = self.sessions.issue(account.id, proof.key)
+        pair = self.sessions.issue(account.id, proof.key, account.session_generation)
         return _signed_in(
             pair, profile, self.sessions.now(), 201 if operation == "register" else 200
         )
 
     def bootstrap(self, request: Request) -> JSONResponse:
         session = self.sessions.inspect(request.cookies.get(ACCESS_COOKIE, ""))
-        profile = self.find_profile(session.account_id) if session is not None else None
+        profile = self.profile_for_session(session) if session is not None else None
         if profile is None:
             return _response({"authenticated": False, "loginRequired": True})
         client_id = profile.account.room_user_id
@@ -116,7 +119,7 @@ class AccountSessionEndpoint:
     def read_session(self, request: Request) -> JSONResponse:
         session = self.sessions.inspect(request.cookies.get(ACCESS_COOKIE, ""))
         if session is not None:
-            profile = self.find_profile(session.account_id)
+            profile = self.profile_for_session(session)
             if profile is not None:
                 return _response(
                     {
@@ -128,7 +131,7 @@ class AccountSessionEndpoint:
         refresh = self.sessions.inspect(
             request.cookies.get(REFRESH_COOKIE, ""), refresh=True
         )
-        if refresh is not None and self.find_profile(refresh.account_id) is None:
+        if refresh is not None and self.profile_for_session(refresh) is None:
             refresh = None
         return _response(
             {
@@ -150,7 +153,9 @@ class AccountSessionEndpoint:
         if session is None:
             raise AccountSessionError("ACCOUNT_REFRESH_INVALID")
         proof = self._proof(request, body, session.id, session.key)
-        profile = self._require_profile(session.account_id)
+        profile = self.profile_for_session(session)
+        if profile is None:
+            raise AccountSessionError("ACCOUNT_REFRESH_INVALID")
         pair = self.sessions.rotate(session, token, proof)
         return _signed_in(pair, profile, self.sessions.now())
 
@@ -164,15 +169,37 @@ class AccountSessionEndpoint:
             raise AccountSessionError("ACCOUNT_AUTH_REQUIRED")
         proof = self._proof(request, body, session.id, session.key)
         self.sessions.authorize(session, token, proof)
-        self._require_profile(session.account_id)
+        if self.profile_for_session(session) is None:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
         return session
 
     def require_active_cookie_session(self, request: Request) -> AccountSession:
         session = self.sessions.inspect(request.cookies.get(ACCESS_COOKIE, ""))
         if session is None:
             raise AccountSessionError("ACCOUNT_AUTH_REQUIRED")
-        self._require_profile(session.account_id)
+        if self.profile_for_session(session) is None:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
         return session
+
+    def profile_for_session(
+        self, session: AccountSession
+    ) -> SessionAccountProfile | None:
+        profile = self.find_profile(session.account_id)
+        if profile is None or profile.account.session_generation != session.generation:
+            return None
+        return profile
+
+    def reset_password(
+        self, request: Request, source: str, payload: RegisterBody
+    ) -> JSONResponse:
+        retry = self.limit("password-reset", source, payload.email.strip().lower())
+        if retry:
+            return _error("ACCOUNT_RATE_LIMITED", 429, retry)
+        self.verify_challenge(payload.turnstile_token, source)
+        request.state.password_reset = self.auth.reset_password(
+            payload.email, payload.password, payload.code
+        )
+        return _response({"ok": True})
 
     def logout(self, request: Request) -> JSONResponse:
         self._revoke_cookies(request)
@@ -244,6 +271,27 @@ async def register(request: Request) -> JSONResponse:
 @router.post("/email/login")
 async def login(request: Request) -> JSONResponse:
     return await _credentials(request, LoginBody)
+
+
+@router.post("/email/password-reset")
+async def reset_password(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        body, source = await read_auth_request(request, endpoint.origin)
+        payload = RegisterBody.model_validate_json(body)
+    except AuthRequestError as error:
+        return error.response()
+    except ValidationError:
+        return _error("INVALID_REQUEST", 400)
+    response = await run_in_threadpool(
+        _call, endpoint.reset_password, request, source, payload
+    )
+    close_room_access = getattr(
+        request.app.state, "close_room_account_generation", None
+    )
+    if response.status_code == 200 and close_room_access is not None:
+        await close_room_access(*request.state.password_reset)
+    return response
 
 
 async def _credentials(request: Request, schema: type[LoginBody]) -> JSONResponse:

@@ -76,7 +76,20 @@ class EmailCodeEndpoint:
 
 @router.post("/code")
 async def request_email_code(request: Request) -> JSONResponse:
-    endpoint: EmailCodeEndpoint = request.app.state.email_code_endpoint
+    return await _request_email_code(request, request.app.state.email_code_endpoint)
+
+
+@router.post("/password-reset/code")
+async def request_password_reset_code(request: Request) -> JSONResponse:
+    endpoint = getattr(request.app.state, "password_reset_endpoint", None)
+    if endpoint is None:
+        return _error("AUTH_UNAVAILABLE", "找回密码暂不可用", 503)
+    return await _request_email_code(request, endpoint)
+
+
+async def _request_email_code(
+    request: Request, endpoint: EmailCodeEndpoint
+) -> JSONResponse:
     try:
         body, source = await read_auth_request(request, endpoint.origin)
         payload = EmailCodeInput.model_validate_json(body)

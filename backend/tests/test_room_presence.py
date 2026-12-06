@@ -264,17 +264,24 @@ def test_room_admission_applies_only_confirmed_chat_memberships(
     asyncio.run(exercise())
 
 
-def test_logout_unsubscribes_only_connections_bound_to_the_revoked_session(monkeypatch):
+@pytest.mark.parametrize("password_reset", [False, True])
+def test_revocation_unsubscribes_only_the_target_connections(
+    monkeypatch, password_reset
+):
     async def exercise():
         transport = realtime.RealtimeRooms(FastAPI(), "https://fixture.invalid")
         actor = RoomActor("acct", "room-user", "听众")
         rooms = presence.RoomPresence(
             RedisRoomPresence(fakeredis.FakeRedis()), RoomPlayback()
         )
-        for sid, session_id in (("old", "revoked"), ("other-device", "unaffected")):
+        for sid, account, session_id, generation in (
+            ("old", "acct", "revoked", 0),
+            ("other-device", "acct", "unaffected", 1),
+            ("another-account", "another", "independent", 0),
+        ):
             record, _ = rooms.register("ABC123", sid, actor, False, [])
             identity = realtime.RealtimeIdentity(
-                "acct", "room-user", session_id, "token", "听众"
+                account, "room-user", session_id, "token", "听众", generation
             )
             transport._live[sid] = realtime.LiveRoomConnection(
                 "ABC123", record, asyncio.Lock(), identity
@@ -283,10 +290,13 @@ def test_logout_unsubscribes_only_connections_bound_to_the_revoked_session(monke
         monkeypatch.setattr(transport.server, "leave_room", unsubscribe)
         monkeypatch.setattr(transport.server, "disconnect", disconnect)
 
-        await transport.close_account_session("revoked")
+        if password_reset:
+            await transport.close_account_generation("acct", 1)
+        else:
+            await transport.close_account_session("revoked")
         unsubscribe.assert_awaited_once_with("old", "room:ABC123")
         disconnect.assert_awaited_once_with("old")
-        assert set(transport._live) == {"other-device"}
+        assert set(transport._live) == {"other-device", "another-account"}
         assert not transport._pending["ABC123", "old"].grace
 
     asyncio.run(exercise())

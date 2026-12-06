@@ -178,3 +178,10 @@
 - [x] 完整候选在 600 次、40 并发选曲请求下全部返回 200，吞吐约 362 req/s，p50 约 790 ms、p95 约 1491 ms；Python 稳定约 85 MiB，Nginx 约 3 MiB，均在 256 MiB/40 MiB 上限内。健康接口高比例混压会因宿主池容量出现少量 503，未用于此吞吐结论。
 - [x] 真实 Chromium 房间页无 4xx、脚本和控制台错误。补齐房间第三方身份状态、聊天上传和贴纸搜索禁用状态；暂未迁移的 DJ 热榜与腾讯歌单推荐返回空数组。验收后清理合成房间及 10 个候选会话键。
 - [x] 增加生产 Compose 叠加与 `switch-production.sh`，将 Nginx 以 `openmusic` 别名接入现有 `openmusic_tunnel`，验证本机与公网健康，失败时自动恢复旧 Node 和 Tunnel。脚本已通过 Bash 语法与生产 Compose 配置检查，因缺少生产 Turnstile 凭据尚未执行现网切换。
+
+## 正式切换阻塞项
+
+- 生产 Cloudflare Turnstile site key/secret 尚未配置。候选使用官方测试 key 完成登录验收，生产切换脚本会拒绝该模式。
+- GitHub OAuth App 尚无 client ID/secret，真实授权回调未验证。
+- Redis 14 号库没有会员记录，共享会员真实贡献、撤销和播放权限仍缺有效平台账号。
+- 其余独立代码工作可继续，但上述三项未补齐前不执行现网切换，也不发送“完成”邮件。

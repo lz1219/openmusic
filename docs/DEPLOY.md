@@ -324,7 +324,9 @@ sudo chown -R 1000:1000 data
 
 ### 回滚房间聊天存储格式
 
-若要回退到只读取快照内嵌聊天的旧版服务端，先停止所有写入该 Redis 的 OpenMusic 实例并备份 Redis，再用当前版本运行 `node server/scripts/rollback-room-chat.mjs`。脚本读取环境变量或 `server/.env` 中的 Redis 连接配置，可重复执行。确认执行成功后启动旧版服务端。默认保留独立聊天列表，可加 `--delete-chat-keys` 随快照转换一并清理
+若要回退到只读取快照内嵌聊天的旧版服务端，先停止所有写入该 Redis 的 OpenMusic 实例并备份 Redis。源码检出中可直接使用 `server/scripts/rollback-room-chat.mjs`。若通过发布 ZIP 安装，请从与当前服务端同版本的 ZIP 取出 `deploy/tools/rollback-room-chat.mjs`，放到部署根目录的 `server/scripts/rollback-room-chat.mjs`，保留脚本对当前服务端模块的相对引用。旧 ZIP 中已经使用 `server/scripts/rollback-room-chat.mjs` 路径。
+
+在部署根目录运行 `node server/scripts/rollback-room-chat.mjs`。脚本读取环境变量或 `server/.env` 中的 Redis 连接配置，可重复执行。确认成功后启动旧版服务端。默认保留独立聊天列表，可加 `--delete-chat-keys` 随快照转换一并清理。
 
 ---
 

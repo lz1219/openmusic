@@ -153,7 +153,8 @@ export async function extractRelease(archive, destination) {
           return;
         }
         if (!name.startsWith('server/') && !name.startsWith('client/dist/') && !name.startsWith('static/')) return;
-        if (name === 'server/.env.example' || name === 'client/.env.example') return;
+        // 旧发布包把手动回滚工具放在源码目录。升级器只更新受管文件。
+        if (name === 'server/.env.example' || name === 'server/scripts/rollback-room-chat.mjs') return;
         const relative = archiveTarget(entry.fileName, entry.externalFileAttributes >>> 16);
         total += entry.uncompressedSize;
         if (total > 1536 * 1024 * 1024 || entry.uncompressedSize > MAX_ARCHIVE || seen.has(relative.toLowerCase())) {

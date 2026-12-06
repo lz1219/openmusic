@@ -16,8 +16,8 @@ for (const file of fs.readdirSync(path.join(root, 'server'))) {
   }
 }
 if (fs.existsSync(path.join(root, 'server/scripts/rollback-room-chat.mjs'))) {
-  fs.mkdirSync(path.join(output, 'server/scripts'), { recursive: true });
-  fs.copyFileSync(path.join(root, 'server/scripts/rollback-room-chat.mjs'), path.join(output, 'server/scripts/rollback-room-chat.mjs'));
+  fs.mkdirSync(path.join(output, 'deploy/tools'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'server/scripts/rollback-room-chat.mjs'), path.join(output, 'deploy/tools/rollback-room-chat.mjs'));
 }
 fs.cpSync(path.join(root, 'client/dist'), path.join(output, 'client/dist'), { recursive: true });
 // 外置大资源（批 4）：desk-pet/qface/vendor 已移到仓库根 static/，发布包必须带上，否则新装缺资源

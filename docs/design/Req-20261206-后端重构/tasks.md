@@ -28,7 +28,8 @@
 
 - `a4ef78e` 和 `104d4f7` 将站点元信息、房间 AI 预设和模型能力判断移到 `static/.shared/`，旧 Node 原路径保留转接。第一次干净导出复现了漏掉的两个 AI 类型依赖，第二次已重新从 Git 导出，无 `server/` 目录。
 - Windows Node `22.14.0` 的旧服务回归通过 221 项、跳过 2 项。无 `server/` 的干净导出通过 `npm --prefix client test` 和 `npm --prefix client run build:check`，实查首页 canonical、验证标签、robots、sitemap、版本与 Folia 产物。
-- 旧版发布脚本成功生成 ZIP，核对目录项并从归档暂存目录加载了三个转接模块。升级器接受三个 `static/.shared/` 模块路径，但整包解压遇到已有的白名单冲突。发布脚本打入 `server/scripts/rollback-room-chat.mjs`，升级器拒绝该路径并返回 `UPDATE_ARCHIVE_UNSAFE`。T11 演练前需核对脚本的升级与回退用途，修正归档和升级器契约，再复跑完整解包。见 [清理证据](release.md#清理证据)。
+- 旧版升级包因 `server/scripts/rollback-room-chat.mjs` 与升级白名单冲突而拒绝解包。新发布包将手动工具放入 `deploy/tools/`，字节与原脚本一致。用旧升级器完整解压新 ZIP，确认三个转接模块可加载。用新升级器完整解压旧 ZIP，确认它跳过原工具路径且仍拒绝其他受保护的脚本路径。见 [清理证据](release.md#清理证据)。
+- 在 Windows 临时部署树调用真实源码安装与回滚函数，模拟 PM2 和健康检查。候选健康检查失败后，恢复了旧服务、Web、静态文件与版本标记，原 `.env` 和手动工具在整个过程保留。T11 仍须在目标 Linux 验证真实进程、Redis 聊天数据及 Python 写入后的业务回退。
 
 ## 2026-12-06 设计基线
 

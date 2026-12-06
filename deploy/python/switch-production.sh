@@ -48,6 +48,10 @@ case "${1:-switch}" in
             printf 'Refusing production switch with Turnstile test mode enabled\n' >&2
             exit 2
         fi
+        if grep -Eq '^WANWAN_TURNSTILE_(SITE_KEY|SECRET)=1x0000000000000000000000000000000AA$' "$WANWAN_CANDIDATE_ENV_FILE"; then
+            printf 'Refusing production switch with Cloudflare Turnstile test keys\n' >&2
+            exit 2
+        fi
         if ! grep -Fqx "WANWAN_AUTH_ORIGIN=${public_url%/}" "$WANWAN_CANDIDATE_ENV_FILE"; then
             printf 'WANWAN_AUTH_ORIGIN must equal WANWAN_PUBLIC_URL for production\n' >&2
             exit 2

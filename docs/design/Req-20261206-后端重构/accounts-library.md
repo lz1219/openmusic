@@ -138,6 +138,42 @@ Flyway V4 建表。候选服务启用设备会话后提供 `/api/account/favorit
 
 缓存按数据归属决定。个人收藏可在浏览器保留按账号隔离的只读快照，退出或切换账号时取消在途请求、清理旧展示。收藏写入、共享会员权益和房间进度以权威服务为准。公开榜单、运营推荐和平台歌单适合定时刷新，由单个调度者带有界并发更新成功快照。失败时短暂保留上次成功内容并记录刷新时间，切换到无缓存取数时执行单次请求合并。刷新周期与过期窗口在音乐源任务中按业务时效和服务限制选取，开启前实测命中率、上游请求量和失败恢复。播放地址、私有歌单与授权返回不进入共享缓存。
 
+## 个人歌单与浏览器数据导入
+
+旧工作台使用 `openmusic:my-playlists:v1:<账号 ID>` 保存歌单 UUID、名称和有序歌曲。V12 在 PostgreSQL 按账号保存歌单和歌曲元数据，保留 UUID 和播放顺序。每个账号最多 100 张活动歌单，每张最多 200 首，平台加曲目 ID 去重并保留首次出现顺序。封面和曲目信息沿用曲库校验。播放地址和歌词不持久化，播放时按设备授权取链。
+
+| 设备签名入口 | 结果 |
+| --- | --- |
+| `GET /api/account/playlists` | `{success,playlists}`，返回 `id,name,count,cover,updatedAt`，按最近更新排序 |
+| `GET /api/account/playlists/{uuid}` | `{success,playlist}`，返回摘要字段和按序 `songs` |
+| `PUT /api/account/playlists/{uuid}` | 以 `{accountId,name,songs}` 创建，提交账号须与会话一致。重复 UUID 返回当前详情，保留已有名称及曲序。已删除 ID 返回 410 和 `PLAYLIST_DELETED` |
+| `POST /api/account/playlists/{uuid}/tracks` | 以 `{accountId,song}` 追加，重复曲目保持原位并返回当前详情 |
+| `DELETE /api/account/playlists/{uuid}` | 以 `{accountId}` 提交，返回 `{success:true}`。保留删除标记并清除曲目，重试同一删除成功 |
+
+从旧数据导入沿用创建接口和已有 UUID。只读取当前会话账号对应的浏览器键，每张歌单在保存或收到已删除确认后才可移出待迁移列表。失败时保留本地原始记录并允许重试。客户端切换账户时丢弃前一次会话的返回结果。旧 Node 对列表返回 404 时继续使用浏览器存储。首次加载之外的网络或权限错误按失败呈现。数据量超过上限的旧歌单保留本地备份。
+
+验收覆盖两个账号使用同一 UUID、访问或更新另一账号歌单失败、导入保序且可重试、两设备并发加歌、删除后旧数据无法复活，以及退出、切换账号、刷新页面后仍能看到服务端已确认的歌单。
+
+```mermaid
+erDiagram
+    ACCOUNT ||--o{ PERSONAL_PLAYLIST : owns
+    PERSONAL_PLAYLIST ||--o{ PERSONAL_PLAYLIST_TRACK : contains
+    PERSONAL_PLAYLIST {
+        text account_id PK,FK
+        uuid id PK
+        text name
+        bigint updated_at_ms
+        bigint deleted_at_ms
+    }
+    PERSONAL_PLAYLIST_TRACK {
+        text account_id PK,FK
+        uuid playlist_id PK,FK
+        text source PK
+        text source_track_id PK
+        smallint position
+    }
+```
+
 ### 浏览器旧收藏同步
 
 `POST /api/account/favorites/sync` 接收现有客户端的 `songs`、`categories` 和可选的 `accountId`。账号从同源的设备签名会话读取，显式账号不同返回 409。每批最多 1000 首、50 个分类、4 MiB，每账号每分钟最多 10 批。浏览器快照仅供写入当前账号，不能用来查询游客 Redis 或其他账号数据。

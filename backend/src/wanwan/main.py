@@ -37,6 +37,9 @@ from wanwan.modules.catalog.setup import (
 )
 from wanwan.modules.library.api import FavoritesEndpoint
 from wanwan.modules.library.api import router as favorites_router
+from wanwan.modules.library.playlist_api import PlaylistsEndpoint
+from wanwan.modules.library.playlist_api import router as playlists_router
+from wanwan.modules.library.playlists import PostgresPlaylists
 from wanwan.modules.library.repository import PostgresFavorites
 from wanwan.modules.memberships.api import mutations_router
 from wanwan.modules.memberships.api import router as memberships_router
@@ -72,6 +75,7 @@ def create_app(
     email_code_endpoint: EmailCodeEndpoint | None = None,
     account_session_endpoint: AccountSessionEndpoint | None = None,
     favorites_endpoint: FavoritesEndpoint | None = None,
+    playlists_endpoint: PlaylistsEndpoint | None = None,
     membership_repository: MembershipRepository | None = None,
     membership_mutations: MembershipMutations | None = None,
     room_service: RoomService | None = None,
@@ -91,6 +95,7 @@ def create_app(
         EmailCodeSettings.from_environment() if email_code_endpoint is None else None
     )
     realtime_enabled = os.environ.get("WANWAN_REALTIME_ENABLED") == "1"
+    playlists_enabled = os.environ.get("WANWAN_PLAYLISTS_ENABLED") == "1"
     rooms_enabled = os.environ.get("WANWAN_ROOMS_ENABLED") == "1"
     if (rooms_enabled or room_service is not None) and not realtime_enabled:
         raise ValueError("Shared rooms require realtime sessions")
@@ -149,6 +154,14 @@ def create_app(
                             application.state.favorites_endpoint = FavoritesEndpoint(
                                 PostgresFavorites(pool), limiter.reserve_library
                             )
+                            if playlists_enabled and playlists_endpoint is None:
+                                playlists = PostgresPlaylists(pool)
+                                await run_in_threadpool(playlists.require_schema)
+                                application.state.playlists_endpoint = (
+                                    PlaylistsEndpoint(
+                                        playlists, limiter.reserve_library
+                                    )
+                                )
                             if browser_catalog_enabled:
                                 application.state.browser_media_tickets = (
                                     media_tickets
@@ -219,6 +232,12 @@ def create_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as resources:
             await resources.enter_async_context(open_storage(application))
+            if playlists_enabled and not hasattr(
+                application.state, "playlists_endpoint"
+            ):
+                raise RuntimeError(
+                    "Personal playlists require device sessions and Flyway V12"
+                )
             if rooms_enabled and not hasattr(application.state, "room_service"):
                 raise RuntimeError("Shared rooms require PostgreSQL and Redis")
             if realtime is not None:
@@ -328,6 +347,12 @@ def create_app(
         application.state.favorites_endpoint = favorites_endpoint
     if favorites_endpoint is not None or configured_sessions:
         application.include_router(favorites_router)
+    if playlists_endpoint is not None:
+        if account_session_endpoint is None:
+            raise ValueError("Personal playlists require account sessions")
+        application.state.playlists_endpoint = playlists_endpoint
+    if playlists_enabled or playlists_endpoint is not None:
+        application.include_router(playlists_router)
     if membership_repository is not None:
         if account_session_endpoint is None:
             raise ValueError("Memberships require account sessions")

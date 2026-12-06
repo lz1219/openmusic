@@ -46,6 +46,8 @@
 
 V4 迁移完成后，用 `uv run --locked python -m wanwan.modules.library.import_legacy <快照路径>` 导入一个已映射账号的收藏与分类。命令校验账号和房间身份，输出新增分类和收藏的数量，可重跑。快照格式、合并规则及对账要求见 [收藏迁移设计](design/Req-20261206-后端重构/accounts-library.md#收藏分类与缓存边界)。
 
+个人歌单要求 Flyway V12 和设备会话。设置 `WANWAN_PLAYLISTS_ENABLED=1` 并将 `/api/account/playlists` 及其子路径转发到 Python。打开工作台「我的歌单」会导入当前账号的旧浏览器歌单，收到服务端确认后清理该条本地记录。关闭开关前先核对迁移后的 PostgreSQL 资产，后续重新开启时继续从数据库读取。 [个人歌单设计](design/Req-20261206-后端重构/accounts-library.md#个人歌单与浏览器数据导入)
+
 演练旧账号导出时，设置从隔离旧 Redis 读取的 `WANWAN_LEGACY_REDIS_URL`，通过标准输入把一行已授权的账号 ID 传给 `uv run --locked python -m wanwan.modules.accounts.export_legacy <本机受限父目录下的新目录>`。确认 `manifest.json` 完整后，先用 `uv run --locked python -m wanwan.modules.accounts.import_legacy <目录>/account.jsonl` 导入账号，再按上一步导入可选的 `favorites.json`。Windows 用当前操作者专属的父目录 ACL，演练结束后按本地数据处置规则清理快照。详见 [隔离演练导出](design/Req-20261206-后端重构/accounts-library.md#隔离演练导出)。
 
 隔离联调公开榜单时，为候选服务设置至少 32 字符的随机 `WANWAN_INTERNAL_CATALOG_TOKEN`，在回环或私网请求 `GET /internal/catalog/netease-hot`，使用同一令牌作为 Bearer 凭证。未配置时私网路由关闭。私网或浏览器入口启用后开始定时刷新。响应使用 `Cache-Control: no-store`。生产入口的授权与切流约定见 [公开榜单刷新设计](design/Req-20261206-后端重构/catalog.md)。

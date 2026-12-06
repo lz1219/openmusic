@@ -68,3 +68,11 @@ def test_logged_in_compatibility_routes_return_disabled_states() -> None:
         client.get("/api/music/quality-capabilities").json()["svipQualityEnabled"]
         is False
     )
+
+    for provider in ("linuxdo", "github", "wechat-uin"):
+        assert client.get(f"/api/auth/{provider}/status").json() == {
+            "enabled": False,
+            "bound": None,
+        }
+    assert client.get("/api/chat/upload-config").json() == {"enabled": False}
+    assert client.get("/api/chat/sticker-search-config").json() == {"enabled": False}

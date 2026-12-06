@@ -166,6 +166,10 @@ async def meting(request: Request) -> Response:
         return _error("音源参数无效", 400)
     source = params.pop("server", "")
     operation = params.pop("type", "")
+    if source == "netease" and operation == "dj_hot":
+        return JSONResponse([], headers=_PRIVATE)
+    if source == "tencent" and operation == "search_playlist":
+        return JSONResponse([], headers=_PRIVATE)
     if source not in {"netease", "kugou"} or operation not in _QUERY_PARAMETERS:
         return _error("音源或操作暂未接入", 503)
     if source == "kugou" and operation != "url":

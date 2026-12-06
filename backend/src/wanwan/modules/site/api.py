@@ -179,3 +179,28 @@ def quality_capabilities(request: Request) -> JSONResponse:
         },
         headers=_PRIVATE_HEADERS,
     )
+
+
+@router.get("/auth/linuxdo/status")
+def linuxdo_room_status() -> JSONResponse:
+    return JSONResponse({"enabled": False, "bound": None}, headers=_PRIVATE_HEADERS)
+
+
+@router.get("/auth/github/status")
+def github_room_status() -> JSONResponse:
+    return JSONResponse({"enabled": False, "bound": None}, headers=_PRIVATE_HEADERS)
+
+
+@router.get("/auth/wechat-uin/status")
+def wechat_uin_room_status() -> JSONResponse:
+    return JSONResponse({"enabled": False, "bound": None}, headers=_PRIVATE_HEADERS)
+
+
+@router.get("/chat/upload-config")
+def chat_upload_config() -> JSONResponse:
+    return JSONResponse({"enabled": False}, headers=_PRIVATE_HEADERS)
+
+
+@router.get("/chat/sticker-search-config")
+def chat_sticker_config() -> JSONResponse:
+    return JSONResponse({"enabled": False}, headers=_PRIVATE_HEADERS)

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from hmac import compare_digest
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
@@ -8,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from wanwan.modules.accounts.email_code_api import AuthRequestError, read_auth_request
 from wanwan.modules.accounts.email_verification import VerificationUnavailable
 from wanwan.modules.accounts.passwords import PasswordVerificationBusy
+from wanwan.modules.admin.credentials import ADMIN_ENTRY_PATH
 from wanwan.modules.admin.session import ADMIN_SESSION_SECONDS, COOKIE, AdminSession
 from wanwan.modules.admin.station import AdminStation
 from wanwan.modules.station.models import StationSelection
@@ -28,6 +30,11 @@ class Credentials(BaseModel):
 class SelectionWrite(StationSelection):
     model_config = ConfigDict(strict=True, extra="forbid")
     revision: int = Field(ge=1, le=2**53 - 1)
+
+
+class GateInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    path: str = Field(max_length=65)
 
 
 @dataclass(frozen=True)
@@ -66,6 +73,26 @@ async def _read(
 
 def _is_admin(request: Request, endpoint: AdminEndpoint) -> bool:
     return endpoint.sessions.accepts(request.cookies.get(COOKIE, ""))
+
+
+@router.post("/gate")
+async def admin_gate(request: Request) -> JSONResponse:
+    endpoint = _endpoint(request)
+    entry_path = endpoint.sessions.settings.entry_path
+    if not entry_path:
+        return _response({"match": False})
+    try:
+        raw, _ = await _read(request, endpoint, 512)
+        candidate = GateInput.model_validate_json(raw).path
+    except AuthRequestError as error:
+        return error.response()
+    except ValidationError:
+        return _response({"match": False})
+    if not ADMIN_ENTRY_PATH.fullmatch(candidate) or not compare_digest(
+        candidate, entry_path
+    ):
+        return _response({"match": False})
+    return _response({"match": True, "workspace": "station"})
 
 
 @router.post("/login")

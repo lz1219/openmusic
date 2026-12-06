@@ -1,0 +1,115 @@
+.wanwan-station-frame {
+  min-height: 100dvh;
+  background: #f4f6f2;
+  color-scheme: light;
+}
+
+.wanwan-station-admin {
+  width: min(100% - 2rem, 52rem);
+  min-height: 80dvh;
+  margin-inline: auto;
+  padding-block: clamp(2rem, 7vw, 5rem);
+  color: #192722;
+}
+
+.wanwan-station-toolbar,
+.wanwan-station-actions,
+.wanwan-station-actions > div,
+.wanwan-station-order {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .6rem;
+}
+
+.wanwan-station-toolbar,
+.wanwan-station-actions {
+  justify-content: space-between;
+}
+
+.wanwan-station-toolbar {
+  padding-block-end: 1rem;
+  border-bottom: 1px solid #b9c8c2;
+}
+
+.wanwan-station-toolbar p,
+.wanwan-station-actions p {
+  margin: 0;
+  color: #465e55;
+}
+
+.wanwan-station-toolbar h1 {
+  margin: .2rem 0 0;
+  font: 700 clamp(1.9rem, 5vw, 3.2rem)/1.1 "Noto Serif SC", "Songti SC", SimSun, serif;
+}
+
+.wanwan-station-actions {
+  padding-block: 1rem;
+}
+
+.wanwan-station-loading {
+  display: grid;
+  min-height: 9rem;
+  place-items: center;
+}
+
+.wanwan-station-tracks {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+}
+
+.wanwan-station-tracks li {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+  padding: .65rem 0;
+  border-bottom: 1px solid #d1dad6;
+}
+
+.wanwan-station-cover {
+  width: 2.75rem;
+  aspect-ratio: 1;
+  border-radius: .6rem;
+  overflow: hidden;
+  background: linear-gradient(145deg, #f1d5bc, #759589 78%);
+}
+
+.wanwan-station-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wanwan-station-song > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wanwan-station-song small {
+  color: #465e55;
+}
+
+.wanwan-station-add {
+  display: grid;
+  grid-template-columns: 8rem minmax(6rem, 1fr) minmax(7rem, 1.3fr) minmax(6rem, 1fr) auto;
+  gap: .5rem;
+  padding-block-start: .65rem;
+}
+
+@media (max-width: 38rem) {
+  .wanwan-station-tracks li {
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+  }
+
+  .wanwan-station-order {
+    grid-column: 2;
+  }
+
+  .wanwan-station-add {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

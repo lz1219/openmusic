@@ -82,4 +82,4 @@ V6 的隔离写入演练同时启用设备会话与 `WANWAN_MEMBERSHIP_WRITER_EN
 
 应用 Flyway V13 并确认已导入首页选曲后，设置 `WANWAN_ADMIN_ENABLED=1`、`WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN` 和 `WANWAN_ADMIN_USERNAME`。在受限终端运行 `uv run --locked python -m wanwan.modules.admin.credentials`，把输出放入受限环境的 `WANWAN_ADMIN_PASSWORD_SCRYPT`。反向代理应向候选传递可信来源 IP，登录限流使用应用识别的客户端地址。
 
-后台鉴权路径包括 `/api/admin/login`、`/api/admin/session` 和 `/api/admin/logout`。选曲使用 `GET /api/admin/station-selection` 取得修订号后提交 `PUT`，正文包含 `revision` 和 `songs`。使用 HTTPS 同源管理员会话，写入后从公开选曲检查新结果。旧全量后台仍有独立的接口依赖，整站切换前保留原后台验收流程。 [管理员与选曲设计](design/Req-20261206-后端重构/admin.md)
+在 Python 候选启用 Web 选曲页面时，配置 `WANWAN_ADMIN_ENTRY_PATH`，取一个斜杠与 12–64 个字母、数字、下划线或连字符组成的路径。Web 路由回退到客户端入口，反代将 `/api/admin/gate`、`/api/admin/login`、`/api/admin/session`、`/api/admin/logout` 和 `/api/admin/station-selection` 同组送到 Python。选曲使用 `GET` 取得修订号后提交 `PUT`，正文包含 `revision` 和 `songs`。使用 HTTPS 同源管理员会话，写入后从公开选曲检查新结果。旧全量后台仍有独立的接口依赖，整站切换前保留原后台验收流程。 [管理员与选曲设计](design/Req-20261206-后端重构/admin.md)

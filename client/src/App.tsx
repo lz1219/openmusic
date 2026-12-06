@@ -14,6 +14,7 @@ const Home = lazyWithRetry(() => import('./pages/Home'), 'Home');
 const Room = lazyWithRetry(() => import('./pages/Room'), 'Room');
 const TvDisplay = lazyWithRetry(() => import('./pages/TvDisplay'), 'TvDisplay');
 const Admin = lazyWithRetry(() => import('./pages/Admin'), 'Admin');
+const StationWorkspace = lazyWithRetry(() => import('./pages/admin/StationWorkspace'), 'StationWorkspace');
 const Setup = lazyWithRetry(() => import('./pages/Setup'), 'Setup');
 
 let adminBundlePreload: Promise<unknown> | null = null;
@@ -85,7 +86,7 @@ function looksLikeAdminEntryPath(pathname: string): boolean {
 /** 仅当当前 pathname 匹配服务端配置的管理入口时渲染后台 */
 function AdminGate() {
   const location = useLocation();
-  const [match, setMatch] = useState<boolean | null>(null);
+  const [workspace, setWorkspace] = useState<'legacy' | 'station' | false | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,11 +99,11 @@ function AdminGate() {
       || path.startsWith('/vendor')
       || !looksLikeAdminEntryPath(path)
     ) {
-      setMatch(false);
+      setWorkspace(false);
       return;
     }
 
-    setMatch(null);
+    setWorkspace(null);
     (async () => {
       try {
         const res = await fetch('/api/admin/gate', {
@@ -114,16 +115,17 @@ function AdminGate() {
         });
         const data = await res.json().catch(() => ({}));
         const matched = Boolean(data.match);
-        if (matched && !cancelled) {
+        const station = matched && data.workspace === 'station';
+        if (matched && !station && !cancelled) {
           await preloadAdminBundle();
         }
         if (!cancelled) {
-          setMatch(matched);
+          setWorkspace(matched ? (station ? 'station' : 'legacy') : false);
           // 只在真正命中管理入口的这台设备本地记住路径，方便下次从首页快捷进入
-          if (matched) rememberAdminEntryPath(path);
+          if (matched && !station) rememberAdminEntryPath(path);
         }
       } catch {
-        if (!cancelled) setMatch(false);
+        if (!cancelled) setWorkspace(false);
       }
     })();
     return () => {
@@ -131,9 +133,9 @@ function AdminGate() {
     };
   }, [location.pathname]);
 
-  if (match === null) return <RouteFallback />;
-  if (!match) return <NotFound />;
-  return <Admin />;
+  if (workspace === null) return <RouteFallback />;
+  if (!workspace) return <NotFound />;
+  return workspace === 'station' ? <StationWorkspace /> : <Admin />;
 }
 
 export default function App() {

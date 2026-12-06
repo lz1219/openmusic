@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from wanwan.modules.accounts.passwords import LegacyPassword, create_email_password
 
 _ACCOUNT = re.compile(r"[A-Za-z0-9_.@-]{1,64}")
+ADMIN_ENTRY_PATH = re.compile(r"/[A-Za-z0-9_-]{12,64}")
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,7 @@ class AdminSettings:
     redis_url: str = field(repr=False)
     username: str
     password: LegacyPassword = field(repr=False)
+    entry_path: str = field(default="", repr=False)
 
     @classmethod
     def from_environment(cls) -> "AdminSettings | None":
@@ -47,7 +49,18 @@ class AdminSettings:
         ).partition(":")
         if not redis_url or not _ACCOUNT.fullmatch(username) or not separator:
             raise ValueError("Admin requires Redis and a valid configured credential")
-        return cls(origin, redis_url, username, LegacyPassword(salt=salt, hash=digest))
+        entry_path = os.environ.get("WANWAN_ADMIN_ENTRY_PATH", "")
+        if entry_path and not ADMIN_ENTRY_PATH.fullmatch(entry_path):
+            raise ValueError(
+                "Admin entry path must contain a single 12–64 character segment"
+            )
+        return cls(
+            origin,
+            redis_url,
+            username,
+            LegacyPassword(salt=salt, hash=digest),
+            entry_path,
+        )
 
     def credential_version(self) -> str:
         return sha256(

@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from redis import Redis
 
 from wanwan.infrastructure.postgres import create_pool
 from wanwan.modules.accounts.email_code_api import (
@@ -23,6 +24,11 @@ from wanwan.modules.accounts.email_code_setup import (
 )
 from wanwan.modules.accounts.session_api import AccountSessionEndpoint, bootstrap_router
 from wanwan.modules.accounts.session_api import router as account_session_router
+from wanwan.modules.admin.api import AdminEndpoint
+from wanwan.modules.admin.api import router as admin_router
+from wanwan.modules.admin.credentials import AdminSettings
+from wanwan.modules.admin.session import AdminSession
+from wanwan.modules.admin.station import AdminStation
 from wanwan.modules.catalog.api import meting_router
 from wanwan.modules.catalog.api import router as catalog_router
 from wanwan.modules.catalog.browser_api import router as browser_catalog_router
@@ -87,6 +93,7 @@ def create_app(
     audio_client: httpx2.AsyncClient | None = None,
 ) -> FastAPI:
     catalog_token = os.environ.get("WANWAN_INTERNAL_CATALOG_TOKEN", "").strip()
+    admin_settings = AdminSettings.from_environment()
     if catalog_token and (len(catalog_token) < 32 or not catalog_token.isascii()):
         raise ValueError(
             "WANWAN_INTERNAL_CATALOG_TOKEN must contain at least 32 ASCII characters"
@@ -132,6 +139,7 @@ def create_app(
         if connection_string:
             pool = create_pool(connection_string)
             await run_in_threadpool(pool.open)
+            admin_redis = None
             try:
                 read_from_database = partial(read_selection, pool)
                 cache = StationSelectionCache(read_from_database)
@@ -141,6 +149,19 @@ def create_app(
                 application.state.station_max_age = (
                     PUBLIC_FRESHNESS_SECONDS - STATION_CACHE_SECONDS
                 )
+                if admin_settings is not None:
+                    station = AdminStation(pool, cache)
+                    await run_in_threadpool(station.require_schema)
+                    admin_redis = Redis.from_url(
+                        admin_settings.redis_url,
+                        socket_connect_timeout=3,
+                        socket_timeout=3,
+                        max_connections=4,
+                    )
+                    await run_in_threadpool(admin_redis.ping)
+                    application.state.admin_endpoint = AdminEndpoint(
+                        AdminSession(admin_redis, admin_settings), station
+                    )
                 if email_code_settings is not None:
                     with create_account_endpoints(email_code_settings, pool) as (
                         code,
@@ -209,11 +230,15 @@ def create_app(
                 else:
                     yield
             finally:
+                if admin_redis is not None:
+                    await run_in_threadpool(admin_redis.close)
                 await run_in_threadpool(pool.close)
             return
 
         if email_code_settings is not None:
             raise RuntimeError("WANWAN_DATABASE_URL is required for email codes")
+        if admin_settings is not None:
+            raise RuntimeError("WANWAN_DATABASE_URL is required for the admin service")
         path = snapshot_path or get_station_snapshot_path()
         try:
             selection = await run_in_threadpool(load_snapshot, path)
@@ -292,6 +317,8 @@ def create_app(
         lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     application.include_router(station_router)
+    if admin_settings is not None:
+        application.include_router(admin_router)
     if catalog_token:
         application.state.catalog_authorization = f"Bearer {catalog_token}".encode()
         application.include_router(catalog_router)

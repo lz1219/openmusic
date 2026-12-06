@@ -17,6 +17,11 @@ class StationSelectionCache:
         self._expires_at = 0.0
         self._retry_at = 0.0
 
+    def invalidate(self) -> None:
+        with self._lock:
+            self._expires_at = 0.0
+            self._retry_at = 0.0
+
     def read(self) -> StationSelection:
         with self._lock:
             now = monotonic()

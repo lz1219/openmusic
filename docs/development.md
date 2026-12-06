@@ -77,3 +77,9 @@ V6 的隔离写入演练同时启用设备会话与 `WANWAN_MEMBERSHIP_WRITER_EN
 隔离候选设置 `WANWAN_EMAIL_CODE_ENABLED=1` 后挂载发码接口。需要 `WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN`、`WANWAN_EMAIL_VERIFICATION_SECRET` 和 `WANWAN_TURNSTILE_SECRET`。SMTP 需要 `WANWAN_SMTP_HOST` 和 `WANWAN_SMTP_SENDER`。`WANWAN_SMTP_MODE` 默认为 `ssl`，支持 `starttls`，可用 `WANWAN_SMTP_PORT` 覆盖端口。需要认证时成对提供 `WANWAN_SMTP_USERNAME` 和 `WANWAN_SMTP_PASSWORD`。隔离环境的密钥和收件人使用测试配置。
 
 在同一候选启用邮箱注册、登录、设备会话时再配置 `WANWAN_DEVICE_SESSIONS_ENABLED=1` 与 `WANWAN_TURNSTILE_SITE_KEY`，通过 HTTPS 验证两套会话。旧 Node Cookie 与 Python Cookie 各用独立名称，发布前在同一域名的隔离配置验证重新登录。
+
+### 隔离管理员与站长选曲
+
+应用 Flyway V13 并确认已导入首页选曲后，设置 `WANWAN_ADMIN_ENABLED=1`、`WANWAN_DATABASE_URL`、`WANWAN_AUTH_REDIS_URL`、`WANWAN_AUTH_ORIGIN` 和 `WANWAN_ADMIN_USERNAME`。在受限终端运行 `uv run --locked python -m wanwan.modules.admin.credentials`，把输出放入受限环境的 `WANWAN_ADMIN_PASSWORD_SCRYPT`。反向代理应向候选传递可信来源 IP，登录限流使用应用识别的客户端地址。
+
+后台鉴权路径包括 `/api/admin/login`、`/api/admin/session` 和 `/api/admin/logout`。选曲使用 `GET /api/admin/station-selection` 取得修订号后提交 `PUT`，正文包含 `revision` 和 `songs`。使用 HTTPS 同源管理员会话，写入后从公开选曲检查新结果。旧全量后台仍有独立的接口依赖，整站切换前保留原后台验收流程。 [管理员与选曲设计](design/Req-20261206-后端重构/admin.md)

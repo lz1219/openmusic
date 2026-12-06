@@ -76,6 +76,11 @@ class RedisEmailCodeLimiter:
         maximum = {"favorite-sync": 10, "playlist-read": 90}.get(operation, 40)
         return self._reserve(operation, (("account", account_id, maximum, 60),))
 
+    def reserve_admin_login(self, source: str) -> int:
+        return self._reserve(
+            "admin-login", (("source", source, 6, 60), ("site", "", 120, 60))
+        )
+
     def reserve_room(self, account_id: str, room_id: str | None) -> int:
         if room_id is None:
             return self._reserve("room-create", (("account", account_id, 10, 60),))

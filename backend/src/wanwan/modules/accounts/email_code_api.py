@@ -101,11 +101,11 @@ async def read_auth_request(
     origin: str,
     *,
     json_required: bool = True,
+    require_request_header: bool = True,
     max_body_bytes: int = _MAX_BODY_BYTES,
 ) -> tuple[bytes, str]:
-    if (
-        request.headers.get("origin") != origin
-        or request.headers.get("x-openmusic-request") != "1"
+    if request.headers.get("origin") != origin or (
+        require_request_header and request.headers.get("x-openmusic-request") != "1"
     ):
         raise AuthRequestError("AUTH_REQUEST_ORIGIN_DENIED", "请求来源无效", 403)
     content_type = (

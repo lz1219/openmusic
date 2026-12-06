@@ -47,3 +47,24 @@ def test_site_announcement_requires_text_and_stable_id(monkeypatch) -> None:
         "title": "维护",
         "text": "今晚维护",
     }
+
+
+def test_logged_in_compatibility_routes_return_disabled_states() -> None:
+    class Auth:
+        @staticmethod
+        def require_signed_account(_request, _body):
+            return "acct_fixture12345678"
+
+    app = FastAPI()
+    app.state.account_session_endpoint = Auth()
+    app.include_router(router)
+    client = TestClient(app)
+    assert client.get("/api/auth/human-challenge").json()["pending"] is False
+    assert client.get("/api/permanent-decisions/pending").json() == {"notices": []}
+    assert client.get("/api/error-reports/pending-solutions").json() == {
+        "solutions": []
+    }
+    assert (
+        client.get("/api/music/quality-capabilities").json()["svipQualityEnabled"]
+        is False
+    )

@@ -2,8 +2,12 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+
+from wanwan.modules.accounts.device_proof import DeviceProofError
+from wanwan.modules.accounts.session_api import AccountSessionEndpoint
+from wanwan.modules.accounts.sessions import AccountSessionError
 
 router = APIRouter(prefix="/api")
 _PRIVATE_HEADERS = {"Cache-Control": "no-store, private", "Vary": "Cookie"}
@@ -102,6 +106,76 @@ def app_version() -> JSONResponse:
             "notes": [],
             "forcePrompt": False,
             "builtAt": datetime.now(UTC).isoformat(),
+        },
+        headers=_PRIVATE_HEADERS,
+    )
+
+
+def _signed_account(request: Request) -> str:
+    auth: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        return auth.require_signed_account(request, b"")
+    except (AccountSessionError, DeviceProofError) as error:
+        raise AccountSessionError("ACCOUNT_AUTH_REQUIRED", 401) from error
+
+
+def _account_error(error: AccountSessionError) -> JSONResponse:
+    return JSONResponse(
+        {"code": error.code, "error": "账户会话不可用"},
+        status_code=error.status,
+        headers=_PRIVATE_HEADERS,
+    )
+
+
+@router.get("/auth/human-challenge")
+def human_challenge(request: Request) -> JSONResponse:
+    try:
+        _signed_account(request)
+    except AccountSessionError as error:
+        return _account_error(error)
+    return JSONResponse(
+        {
+            "pending": False,
+            "challengeId": "",
+            "siteKey": "",
+            "passes": 0,
+            "dailyLimit": 0,
+        },
+        headers=_PRIVATE_HEADERS,
+    )
+
+
+@router.get("/permanent-decisions/pending")
+def pending_permanent_decisions(request: Request) -> JSONResponse:
+    try:
+        _signed_account(request)
+    except AccountSessionError as error:
+        return _account_error(error)
+    return JSONResponse({"notices": []}, headers=_PRIVATE_HEADERS)
+
+
+@router.get("/error-reports/pending-solutions")
+def pending_error_solutions(request: Request) -> JSONResponse:
+    try:
+        _signed_account(request)
+    except AccountSessionError as error:
+        return _account_error(error)
+    return JSONResponse({"solutions": []}, headers=_PRIVATE_HEADERS)
+
+
+@router.get("/music/quality-capabilities")
+def quality_capabilities(request: Request) -> JSONResponse:
+    try:
+        _signed_account(request)
+    except AccountSessionError as error:
+        return _account_error(error)
+    return JSONResponse(
+        {
+            "svipQualityEnabled": False,
+            "neteaseSvip": False,
+            "tencentSvip": False,
+            "qishuiVip": False,
+            "qishuiSvip": False,
         },
         headers=_PRIVATE_HEADERS,
     )

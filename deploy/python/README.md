@@ -31,3 +31,16 @@ curl --fail --silent --show-error http://127.0.0.1:4080/api/station-selection
 ## 验收范围
 
 Linux 构建检查验证镜像、SQL 初始数据、健康、首页选曲、重启恢复和非 root 身份。生产迁移使用 Flyway。旧账号、真实音源、共享会员、双端共听、同机资源、回退和数据对账按发布看板单独验收。 [全量发布要求](../../docs/design/Req-20261206-后端重构/release.md)
+
+## 蓝绿切换与自动回退
+
+正式切换使用 `compose.production.yaml` 将 Web 容器挂入现有 Tunnel 网络，并以 `openmusic` 别名接替原 Node 容器。环境文件必须设置 `WANWAN_CANDIDATE_WEB_PORT=4000`、`WANWAN_PUBLIC_NETWORK=openmusic_tunnel`、`WANWAN_PUBLIC_URL=https://music.hh7758521.top`，同时把 `WANWAN_AUTH_ORIGIN` 改为同一 HTTPS Origin。生产配置不得启用 `WANWAN_TURNSTILE_TEST_MODE`，切换脚本会拒绝测试模式和与 `WANWAN_PUBLIC_URL` 不一致的 `WANWAN_AUTH_ORIGIN`。
+
+```bash
+bash deploy/python/switch-production.sh config
+WANWAN_PUBLIC_URL=https://music.hh7758521.top bash deploy/python/switch-production.sh switch
+bash deploy/python/switch-production.sh status
+bash deploy/python/switch-production.sh rollback
+```
+
+切换脚本在当前镜像、Compose 和旧容器都可用时才会停止 `openmusic-openmusic-1`。Python 或 Tunnel 任一健康检查失败时自动停止候选、启动旧容器并重连 Tunnel。回退脚本使用同一步骤。脚本只打印健康结果，不输出环境文件中的凭据。

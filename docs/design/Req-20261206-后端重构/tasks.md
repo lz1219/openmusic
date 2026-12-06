@@ -177,3 +177,4 @@
 - [x] 现有 SMTP 配置在目标服务器完成 SSL 连接、认证和 NOOP 250 探测，未发送测试邮件。真实验证码发信仍需使用真实 Turnstile 和收件人联调。
 - [x] 完整候选在 600 次、40 并发选曲请求下全部返回 200，吞吐约 362 req/s，p50 约 790 ms、p95 约 1491 ms；Python 稳定约 85 MiB，Nginx 约 3 MiB，均在 256 MiB/40 MiB 上限内。健康接口高比例混压会因宿主池容量出现少量 503，未用于此吞吐结论。
 - [x] 真实 Chromium 房间页无 4xx、脚本和控制台错误。补齐房间第三方身份状态、聊天上传和贴纸搜索禁用状态；暂未迁移的 DJ 热榜与腾讯歌单推荐返回空数组。验收后清理合成房间及 10 个候选会话键。
+- [x] 增加生产 Compose 叠加与 `switch-production.sh`，将 Nginx 以 `openmusic` 别名接入现有 `openmusic_tunnel`，验证本机与公网健康，失败时自动恢复旧 Node 和 Tunnel。脚本已通过 Bash 语法与生产 Compose 配置检查，因缺少生产 Turnstile 凭据尚未执行现网切换。

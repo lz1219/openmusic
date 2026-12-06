@@ -1,0 +1,14 @@
+services:
+  web:
+    ports:
+      - "127.0.0.1:${WANWAN_CANDIDATE_WEB_PORT:?set production web port}:80"
+    networks:
+      default: {}
+      public-tunnel:
+        aliases:
+          - openmusic
+
+networks:
+  public-tunnel:
+    external: true
+    name: ${WANWAN_PUBLIC_NETWORK:?set the existing tunnel network name}

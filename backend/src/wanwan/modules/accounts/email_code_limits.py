@@ -65,6 +65,8 @@ class RedisEmailCodeLimiter:
         return self._reserve(operation, (("source", source, maximum, 60),))
 
     def reserve_account(self, operation: str, source: str, email: str = "") -> int:
+        if operation == "nickname":
+            return self._reserve("nickname", (("account", source, 6, 60),))
         if operation == "refresh":
             return self._reserve("refresh", (("source", source, 30, 60),))
         if operation == "register":

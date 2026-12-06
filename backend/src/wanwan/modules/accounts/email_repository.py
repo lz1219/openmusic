@@ -70,6 +70,45 @@ class PostgresEmailAccounts:
             account, has_password, (email_identity, *identities)
         )
 
+    def update_nickname(
+        self,
+        account_id: str,
+        nickname: str,
+        generation: int,
+        initialize_only: bool,
+    ) -> SessionAccountProfile | None:
+        try:
+            with self._pool.connection() as connection:
+                row = connection.execute(
+                    """
+                    UPDATE wanwan.account
+                    SET nickname = %s,
+                        updated_at_ms = greatest(
+                            updated_at_ms,
+                            (extract(epoch FROM clock_timestamp()) * 1000)::bigint
+                        )
+                    WHERE id = %s AND deleted_at_ms IS NULL
+                      AND session_generation = %s
+                      AND (%s = false OR nickname = '')
+                    RETURNING id
+                    """,
+                    (nickname, account_id, generation, initialize_only),
+                ).fetchone()
+                if row is None:
+                    existing = connection.execute(
+                        """
+                        SELECT id FROM wanwan.account
+                        WHERE id = %s AND deleted_at_ms IS NULL
+                          AND session_generation = %s
+                        """,
+                        (account_id, generation),
+                    ).fetchone()
+                    if existing is None:
+                        return None
+        except (Error, PoolTimeout, TooManyRequests):
+            raise EmailAuthError("ACCOUNT_STORAGE_UNAVAILABLE", 503) from None
+        return self.find_profile(account_id)
+
     def email_exists(self, email: str) -> bool:
         try:
             with self._pool.connection() as connection:

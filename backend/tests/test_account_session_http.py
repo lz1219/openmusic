@@ -2,6 +2,7 @@ import base64
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
@@ -16,7 +17,11 @@ from test_email_auth import MemoryAccounts
 
 from wanwan.main import create_app
 from wanwan.modules.accounts.device_proof import DevicePublicKey, VerifiedDeviceProof
-from wanwan.modules.accounts.email_auth import EmailAuthService, SessionAccountProfile
+from wanwan.modules.accounts.email_auth import (
+    EmailAuthService,
+    EmailCredential,
+    SessionAccountProfile,
+)
 from wanwan.modules.accounts.email_code_api import EmailCodeEndpoint
 from wanwan.modules.accounts.email_code_limits import RedisEmailCodeLimiter
 from wanwan.modules.accounts.email_verification import EmailVerificationService
@@ -95,6 +100,25 @@ def isolated_app(tmp_path: Path):
                 return SessionAccountProfile(record.account, True, ())
         return None
 
+    def update_nickname(
+        account_id: str,
+        nickname: str,
+        generation: int,
+        initialize_only: bool,
+    ) -> SessionAccountProfile | None:
+        for email, record in repository.records.items():
+            if record.account.id != account_id:
+                continue
+            if record.account.session_generation != generation:
+                return None
+            if initialize_only and record.account.nickname:
+                return SessionAccountProfile(record.account, True, ())
+            repository.records[email] = EmailCredential(
+                replace(record.account, nickname=nickname), record.password
+            )
+            return SessionAccountProfile(repository.records[email].account, True, ())
+        return None
+
     verification = EmailVerificationService(
         RedisVerificationStore(redis), secret, deliver
     )
@@ -118,6 +142,8 @@ def isolated_app(tmp_path: Path):
             profile,
             limiter.reserve_account,
             accepted_challenge,
+            False,
+            update_nickname,
         ),
     )
     return app, codes
@@ -256,3 +282,38 @@ def test_two_parallel_refreshes_have_one_winner() -> None:
         assert sorted(job.result(timeout=7) for job in contenders) == [False, True]
     assert sessions.inspect(first.access) is None
     assert sessions.inspect(first.refresh, refresh=True) is None
+
+
+def test_nickname_update_is_signed_initializable_and_bounded(isolated_app) -> None:
+    app, codes = isolated_app
+    key = ec.generate_private_key(ec.SECP256R1())
+    with TestClient(app, base_url=ORIGIN, client=("192.0.2.14", 2040)) as browser:
+        registered = register(browser, codes, "nickname@qq.com", key)
+        session_id = registered["session"]["sessionId"]
+        path = "/api/auth/nickname"
+        body = json.dumps({"nickname": "万万用户"}, separators=(",", ":")).encode()
+        updated = browser.post(
+            path, headers=sign(key, path, body, sid=session_id), content=body
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["account"]["nickname"] == "万万用户"
+
+        unchanged_body = json.dumps(
+            {"nickname": "旧设备", "initializeOnly": True}, separators=(",", ":")
+        ).encode()
+        unchanged = browser.post(
+            path,
+            headers=sign(key, path, unchanged_body, sid=session_id),
+            content=unchanged_body,
+        )
+        assert unchanged.json()["account"]["nickname"] == "万万用户"
+
+        reserved_body = json.dumps({"nickname": "AI"}, separators=(",", ":")).encode()
+        reserved = browser.post(
+            path,
+            headers=sign(key, path, reserved_body, sid=session_id),
+            content=reserved_body,
+        )
+        assert reserved.status_code == 400
+        assert reserved.json()["code"] == "INVALID_NICKNAME"
+        assert registered["account"]["id"] == updated.json()["account"]["id"]

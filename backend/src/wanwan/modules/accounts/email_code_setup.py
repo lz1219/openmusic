@@ -163,6 +163,7 @@ def create_account_endpoints(
                 limiter.reserve_account,
                 challenge.verify,
                 settings.github is not None,
+                repository.update_nickname,
             )
             if settings.github is not None:
                 github = GitHubOAuthEndpoint(

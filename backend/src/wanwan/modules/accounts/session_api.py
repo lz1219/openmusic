@@ -1,11 +1,13 @@
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
+from unicodedata import category, combining
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
-from pydantic import Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from wanwan.infrastructure.providers.turnstile import HumanCheckError
 from wanwan.modules.accounts.device_proof import (
@@ -54,6 +56,7 @@ _MESSAGES = {
     "ACCOUNT_RATE_LIMITED": "账户操作过于频繁，请稍后重试",
     "HUMAN_CHECK_REQUIRED": "请先完成人机校验",
     "HUMAN_CHECK_FAILED": "人机校验未通过或已过期，请重新验证",
+    "INVALID_NICKNAME": "请输入有效的昵称",
 }
 
 
@@ -63,6 +66,12 @@ class LoginBody(EmailCodeInput):
 
 class RegisterBody(LoginBody):
     code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
+
+
+class NicknameBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    nickname: str = Field(max_length=200)
+    initialize_only: bool = Field(default=False, alias="initializeOnly")
 
 
 @dataclass(frozen=True)
@@ -75,6 +84,9 @@ class AccountSessionEndpoint:
     limit: Callable[[str, str, str], int]
     verify_challenge: Callable[[str, str], None]
     github_enabled: bool = False
+    update_nickname: (
+        Callable[[str, str, int, bool], SessionAccountProfile | None] | None
+    ) = None
 
     def login_or_register(
         self,
@@ -199,6 +211,28 @@ class AccountSessionEndpoint:
             return None
         return profile
 
+    def set_nickname(self, request: Request, body: bytes) -> JSONResponse:
+        session = self.require_signed_session(request, body)
+        retry = self.limit("nickname", session.account_id, "")
+        if retry:
+            raise AccountSessionError("ACCOUNT_RATE_LIMITED", 429)
+        payload = NicknameBody.model_validate_json(body)
+        profile = self._require_profile(session.account_id)
+        if payload.initialize_only and profile.account.nickname:
+            return _response({"ok": True, "account": account_profile_payload(profile)})
+        nickname = normalize_nickname(payload.nickname)
+        if self.update_nickname is None:
+            raise AccountSessionError("ACCOUNT_STORAGE_UNAVAILABLE", 503)
+        updated = self.update_nickname(
+            session.account_id,
+            nickname,
+            session.generation,
+            payload.initialize_only,
+        )
+        if updated is None:
+            raise AccountSessionError("ACCOUNT_SESSION_INVALID")
+        return _response({"ok": True, "account": account_profile_payload(updated)})
+
     def reset_password(
         self, request: Request, source: str, payload: RegisterBody
     ) -> JSONResponse:
@@ -286,6 +320,21 @@ async def register(request: Request) -> JSONResponse:
 @router.post("/email/login")
 async def login(request: Request) -> JSONResponse:
     return await _credentials(request, LoginBody)
+
+
+@router.post("/nickname")
+async def update_nickname(request: Request) -> JSONResponse:
+    endpoint: AccountSessionEndpoint = request.app.state.account_session_endpoint
+    try:
+        body, _source = await read_auth_request(
+            request, endpoint.origin, max_body_bytes=2048
+        )
+        NicknameBody.model_validate_json(body)
+    except AuthRequestError as error:
+        return error.response()
+    except ValidationError:
+        return _error("INVALID_NICKNAME", 400)
+    return await run_in_threadpool(_call, endpoint.set_nickname, request, body)
 
 
 @router.post("/email/password-reset")
@@ -455,3 +504,42 @@ def _error(code: str, status: int, retry_after: int = 0) -> JSONResponse:
     if retry_after:
         response.headers["Retry-After"] = str(retry_after)
     return response
+
+
+def normalize_nickname(value: str) -> str:
+    text = value.strip()
+    reserved = {
+        "ai",
+        "openmusic_ai",
+        "openmusic ai",
+        os.environ.get("WANWAN_AI_BOT_NAME", "小肥鱼").strip().lower(),
+    }
+    if not text or "\x00" in text or text.lower() in reserved:
+        raise AccountSessionError("INVALID_NICKNAME", 400)
+    clusters: list[str] = []
+    current = ""
+    join_next = False
+    regional = 0
+    for character in text:
+        code = ord(character)
+        is_regional = 0x1F1E6 <= code <= 0x1F1FF
+        attaches = (
+            not current
+            or join_next
+            or combining(character)
+            or category(character).startswith("M")
+            or 0xFE00 <= code <= 0xFE0F
+            or 0x1F3FB <= code <= 0x1F3FF
+            or (is_regional and regional == 1)
+        )
+        if attaches and current:
+            current += character
+        else:
+            if current:
+                clusters.append(current)
+            current = character
+        join_next = character == "\u200d"
+        regional = regional + 1 if is_regional else 0
+    if current:
+        clusters.append(current)
+    return "".join(clusters[:20])

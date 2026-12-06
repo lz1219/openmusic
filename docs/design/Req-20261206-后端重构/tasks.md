@@ -123,4 +123,5 @@
 ## Python 隔离部署
 
 - [x] 增加 Python 镜像、独立 Compose 与启动脚本。Compose CLI 已核对项目名称、回环绑定、只读根目录和默认 256 MiB 上限。发布运行手册记录迁移、更新和镜像回退操作。
-- [ ] Linux 构建和容器冒烟走候选分支的 GitHub Actions。本机 Docker 守护进程未运行，服务器 SSH 只读探测返回身份验证失败。候选主机上的 Flyway、镜像启动、实际 CPU 与内存及 Linux 路由回退仍待验收。
+- [x] GitHub Actions 的 Linux 全新检出通过 PostgreSQL 初始化、Python 镜像构建、同一 Compose 的健康与选曲接口、使用同一镜像重启和非 root 身份检查。Git Bash 语法和用法退出码也已验证。 [Linux 运行记录](https://github.com/lz1219/openmusic/actions/runs/47595364558)
+- [ ] 本机 Docker 守护进程未运行，服务器 SSH 只读探测返回身份验证失败。目标主机上的 Flyway、镜像启动、同机 CPU 与内存及 Linux 路由回退仍待验收。

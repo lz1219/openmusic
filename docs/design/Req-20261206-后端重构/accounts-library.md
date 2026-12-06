@@ -230,3 +230,5 @@ erDiagram
 `POST /api/account/favorites/sync` 接收现有客户端的 `songs`、`categories` 和可选的 `accountId`。账号从同源的设备签名会话读取，显式账号不同返回 409。每批最多 1000 首、50 个分类、4 MiB，每账号每分钟最多 10 批。浏览器快照仅供写入当前账号，不能用来查询游客 Redis 或其他账号数据。
 
 在锁定当前账号的一次事务内合并分类和收藏。重跑及批内同一首歌曲通过稳定音源 ID 去重，并保留目标库已有条目。已存在的分类亦可被引用。无效歌曲或缺少分类的歌曲记入 `dropped`，客户端因而保留本机快照。分类或歌曲配额不足时整批拒绝，避免只落入部分分类。成功响应继续提供收藏、分类、`imported`、`dropped` 和上限。此接口仅消费客户端提交的素材，旧 Redis 身份资产由独立的受控迁移流程处理。
+
+Turnstile 隔离验收可显式设置 `WANWAN_TURNSTILE_TEST_MODE=1`。该模式仅在 secret 等于 Cloudflare 官方固定通过测试值时接受测试服务返回，生产默认关闭并继续核对 hostname、action 和 challenge 时间。

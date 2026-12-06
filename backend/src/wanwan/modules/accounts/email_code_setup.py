@@ -146,6 +146,7 @@ def create_account_endpoints(
             http_client,
             settings.turnstile_secret,
             urlsplit(settings.origin).hostname or "",
+            allow_test_keys=os.environ.get("WANWAN_TURNSTILE_TEST_MODE") == "1",
         )
         code = EmailCodeEndpoint(
             settings.origin, limiter.reserve, challenge.verify, accounts.request_code

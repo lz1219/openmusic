@@ -202,3 +202,27 @@ def test_turnstile_rejects_oversized_responses_and_redirects(oversized: bool) ->
         with pytest.raises(HumanCheckError, match="^HUMAN_CHECK_UNAVAILABLE$"):
             verifier.verify("token", "192.0.2.10")
     assert requests == [SITEVERIFY_URL]
+
+
+def test_turnstile_explicit_test_mode_accepts_official_passing_key():
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            stream=httpx2.ByteStream(
+                json.dumps(
+                    {
+                        "success": True,
+                        "hostname": "example.com",
+                        "challenge_ts": datetime.now(UTC).isoformat(),
+                    }
+                ).encode()
+            ),
+        )
+
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+        TurnstileVerifier(
+            client,
+            "1x0000000000000000000000000000000AA",
+            "music.example.test",
+            allow_test_keys=True,
+        ).verify("XXXX.DUMMY.TOKEN.XXXX", "192.0.2.10")

@@ -6,6 +6,7 @@ from time import monotonic
 import httpx2
 
 SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+_PASSING_TEST_SECRET = "1x0000000000000000000000000000000AA"
 
 
 class HumanCheckError(RuntimeError):
@@ -16,10 +17,18 @@ class HumanCheckError(RuntimeError):
 
 
 class TurnstileVerifier:
-    def __init__(self, client: httpx2.Client, secret: str, hostname: str) -> None:
+    def __init__(
+        self,
+        client: httpx2.Client,
+        secret: str,
+        hostname: str,
+        *,
+        allow_test_keys: bool = False,
+    ) -> None:
         self._client = client
         self._secret = secret
         self._hostname = hostname.lower()
+        self._allow_test_keys = allow_test_keys
         self._slots = BoundedSemaphore(4)
 
     def verify(self, token: str, source: str) -> None:
@@ -37,6 +46,12 @@ class TurnstileVerifier:
         errors = result.get("error-codes")
         if isinstance(errors, list) and "internal-error" in errors:
             raise HumanCheckError("HUMAN_CHECK_UNAVAILABLE", 503)
+        if (
+            self._allow_test_keys
+            and self._secret == _PASSING_TEST_SECRET
+            and result.get("success") is True
+        ):
+            return
         if (
             result.get("success") is not True
             or str(result.get("hostname", "")).lower() != self._hostname

@@ -11,7 +11,7 @@ import {
   buildSitemapXml,
   resolveDevSiteOrigin,
   resolvePrimarySiteOrigin,
-} from '../static/site-metadata/seo.mjs';
+} from '../static/.shared/seo.mjs';
 import { buildAppVersionMeta, writeVersionJson } from '../scripts/app-version.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

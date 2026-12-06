@@ -1,1 +1,1 @@
-export * from '../static/site-metadata/seo.mjs';
+export * from '../static/.shared/seo.mjs';

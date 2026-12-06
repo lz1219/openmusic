@@ -31,7 +31,7 @@ import {
   Typography,
 } from 'antd';
 import type { AiModelPool, AiProvider, AiProviderModel } from './types';
-import { getAiThinkingCapabilities } from '../../../../server/aiThinking.js';
+import { getAiThinkingCapabilities } from '../../../../static/.shared/aiThinking.mjs';
 import './AiModelPoolManager.css';
 
 type FetchedModelItem = {

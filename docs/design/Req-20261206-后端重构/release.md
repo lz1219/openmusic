@@ -28,7 +28,7 @@ Python 容器内沿用 `4000`。隔离阶段经宿主机 `127.0.0.1:4080` 访问
 
 ## 清理证据
 
-Vite 与旧 Node 共用的站点元信息放入 `static/site-metadata/`。现有旧站镜像、离线包与升级归档已经携带 `static/`，旧模块保持转接。Web 构建只需要客户端、构建脚本、站点静态资料及 Folia 依赖。验收从新的 Git 导出构建 Web，完全省去旧服务目录，核对首页 HTML、robots、sitemap 与版本文件。旧 Node 包仍需核对模块加载和归档兼容。
+Vite 与旧 Node 共用的站点元信息、房间 AI 预设和后台模型能力判断放入 `static/.shared/`。旧站的 Express 静态服务默认跳过点目录。镜像、离线包和升级归档递归携带 `static/`，旧模块从原路径转接。验收从省去 `server/` 的干净 Git 导出执行 `npm run build:check`，核对首页 HTML、robots、sitemap、版本和 Folia 产物。旧 Node 包须验证归档后仍可加载三个转接模块。
 
 | 项目 | 删除前的核对 |
 |---|---|

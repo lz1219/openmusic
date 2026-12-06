@@ -36,3 +36,54 @@ services:
       options:
         max-size: "8m"
         max-file: "2"
+
+  web:
+    profiles: ["web"]
+    image: docker.1ms.run/library/nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      wanwan:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WANWAN_CANDIDATE_WEB_PORT:-4081}:80"
+    volumes:
+      - type: bind
+        source: ${WANWAN_WEB_DIST:?set the built client dist directory}
+        target: /srv/dist
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WANWAN_WEB_STATIC:?set the static asset directory}
+        target: /srv/static
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./web.nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+      - /var/cache/nginx:rw,noexec,nosuid,size=16m
+      - /var/run:rw,noexec,nosuid,size=4m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    mem_limit: 40m
+    cpus: 0.15
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 4s
+      retries: 4
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "4m"
+        max-file: "2"

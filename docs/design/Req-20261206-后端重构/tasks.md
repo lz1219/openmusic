@@ -167,3 +167,4 @@
 - [x] 两个导入账号使用独立设备会话连接真实候选 Socket.IO，创建并加入同一房间、双向聊天成功。第二个客户端断开后重新连接并再次加入，聊天广播和重连均通过。验收后已清理合成房间、队列、聊天和会话。
 - [x] 候选后台生成独立管理员凭据，真实请求完成入口路径校验、密码登录、会话读取、站长选曲读取和退出撤销。回环 HTTP Cookie 按 Origin 取消 Secure，同时保留 HttpOnly 与 SameSite=Strict。
 - [x] Python 补齐设置状态、站点 SEO、公告、赞赏和应用版本公共接口。Windows Web 完整构建与新静态产物组合候选入口后，桌面 1440×1000 和手机 390×844 的 Chromium 首页均无 4xx、页面脚本错误或控制台错误。Python 247 项通过、2 项跳过。
+- [x] 仓库增加完整候选 Compose 的 `web` profile、Nginx 配置和 `candidate.sh up-web`。目标服务器使用同一配置启动 Python 与 40 MiB 上限的 Nginx，`4081` 首页和 `/api/health` 均为 200。Chromium 桌面与手机同源访问无 4xx、页面异常或控制台错误。
